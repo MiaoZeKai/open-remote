@@ -149,7 +149,8 @@ jobs:
 
   macos:
     name: macOS
-    runs-on: macos-15
+    # Arm runners are often unavailable. This one builds the same universal app.
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
