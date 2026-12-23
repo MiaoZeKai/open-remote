@@ -1,0 +1,249 @@
+name: Platform builds
+
+# Compile the native clients without signing or publishing them. This stays
+# apart from ci.yml, which releases wait for: macOS runners can queue for long.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/platforms.yml'
+      - 'apps/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'packages/**'
+      - 'scripts/**'
+      - 'go.mod'
+      - 'go.sum'
+  push:
+    branches: [master, main]
+    paths:
+      - '.github/workflows/platforms.yml'
+      - 'apps/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'packages/**'
+      - 'scripts/**'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+
+jobs:
+  windows-ffmpeg:
+    name: Windows FFmpeg SDK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Cross-compile the pinned sources
+        run: |
+          sdk=llvm-mingw-20261117-ucrt-ubuntu-22.04-x86_64
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llvm.tar.xz" \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$sdk.tar.xz"
+          echo "e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP"
+          bash scripts/build-windows-ffmpeg.sh "$RUNNER_TEMP/$sdk" "$RUNNER_TEMP/win-ffmpeg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ffmpeg-windows
+          path: ${{ runner.temp }}/win-ffmpeg/ffmpeg-windows.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  windows:
+    name: Windows
+    needs: windows-ffmpeg
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Provide unzip for Flutter and font extraction
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip.exe -ErrorAction SilentlyContinue)) {
+            choco install unzip --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Fetch fonts and locked dependencies
+        shell: bash
+        run: |
+          if ! command -v shasum >/dev/null; then
+            shasum() { sha256sum "$3"; }
+            export -f shasum
+          fi
+          bash scripts/fetch-fonts.sh
+          cd apps/openremote
+          flutter pub get --enforce-lockfile
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ffmpeg-windows
+          path: .build/ffmpeg
+      - name: Build
+        shell: pwsh
+        run: |
+          Expand-Archive .build/ffmpeg/ffmpeg-windows.zip -DestinationPath .build/ffmpeg-sdk
+          $env:OPENREMOTE_FFMPEG_SDK_DIR = (Resolve-Path .build/ffmpeg-sdk).Path
+          $env:CGO_ENABLED = '0'
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -trimpath -ldflags '-s -w' -o .build/open-remote-windows.exe ./cmd/open-remote
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location apps/openremote
+          flutter build windows --release --no-pub
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev libopus-dev \
+            libva-dev libdrm-dev libx11-dev libxext-dev libxdamage-dev libxrandr-dev libxtst-dev libxfixes-dev \
+            zlib1g-dev libpulse-dev patchelf nasm
+      - name: Fetch fonts and locked dependencies
+        run: |
+          bash scripts/fetch-fonts.sh
+          cd apps/openremote
+          flutter pub get --enforce-lockfile
+      - name: Build
+        run: |
+          bash scripts/build-linux-ffmpeg.sh "$PWD/.build/linux-ffmpeg"
+          FFMPEG_DIR="$PWD/.build/linux-ffmpeg/out" bash scripts/package-linux-app.sh
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Fetch fonts and locked dependencies
+        run: |
+          bash scripts/fetch-fonts.sh
+          cd apps/openremote
+          flutter pub get --enforce-lockfile
+      - name: Build
+        run: |
+          go vet ./...
+          cd apps/openremote
+          flutter build macos --release --no-pub
+
+  ios:
+    name: iOS
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Fetch fonts and locked dependencies
+        run: |
+          bash scripts/fetch-fonts.sh
+          cd apps/openremote
+          flutter pub get --enforce-lockfile
+      - name: Build without signing
+        run: |
+          bash scripts/build-ios-core.sh
+          cd apps/openremote
+          flutter build ios --release --no-codesign --no-pub
+
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: false
+      - name: Fetch fonts and locked dependencies
+        run: |
+          bash scripts/fetch-fonts.sh
+          cd apps/openremote
+          flutter pub get --enforce-lockfile
+      - name: Build with a throwaway key
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash scripts/build-android-core.sh arm64-v8a
+          export OPENREMOTE_ANDROID_KEYSTORE="$RUNNER_TEMP/verify.jks"
+          export OPENREMOTE_ANDROID_KEY_ALIAS=verify
+          export OPENREMOTE_ANDROID_STORE_PASSWORD=verifyci
+          export OPENREMOTE_ANDROID_KEY_PASSWORD=verifyci
+          keytool -genkeypair -keystore "$OPENREMOTE_ANDROID_KEYSTORE" -alias verify -keyalg RSA -keysize 2048 \
+            -validity 2 -storepass verifyci -keypass verifyci -dname "CN=CI verification only"
+          OPENREMOTE_ANDROID_CERT_SHA256=$(keytool -exportcert -alias verify -storepass verifyci \
+            -keystore "$OPENREMOTE_ANDROID_KEYSTORE" | sha256sum | cut -d ' ' -f1)
+          export OPENREMOTE_ANDROID_CERT_SHA256
+          cd apps/openremote
+          flutter build apk --release --no-pub --target-platform android-arm64
