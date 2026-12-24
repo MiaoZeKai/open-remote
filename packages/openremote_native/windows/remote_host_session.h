@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "remote_channel_internal.h"
 #include "remote_media.h"
@@ -31,8 +32,12 @@ class WindowCaptureManager;
 class HostCapture;
 class HostSessionControls;
 class InputLane;
+class GamepadLane;
 class RemoteAudioPlayer;
 class SystemAudioCapture;
+
+// ListEncoders for this PC, counting the desk helper's encoders. Any thread.
+std::vector<std::string> HostEncoders();
 
 // One native session per request. Only the agent and ordered pipe survive
 // a successful drain. Platform thread except for readers and capture.
@@ -60,7 +65,7 @@ class HostSession : public std::enable_shared_from_this<HostSession> {
   unsigned high_samples_ = 0;
   std::chrono::steady_clock::time_point last_progress_ = std::chrono::steady_clock::now();
   static void ReadLoop(std::weak_ptr<HostSession> weak, HANDLE output, std::shared_ptr<InputLane> lane,
-                       std::shared_ptr<WindowCaptureManager> window_capture);
+                       std::shared_ptr<GamepadLane> gamepad, std::shared_ptr<WindowCaptureManager> window_capture);
 
   void Receive(const flutter::EncodableMap& event);
   void SendApproval(const std::string& mode);
@@ -107,6 +112,8 @@ class HostSession : public std::enable_shared_from_this<HostSession> {
   std::unique_ptr<MultiScreenCapture> multiscreen_;
   std::shared_ptr<WindowCaptureManager> window_capture_;
   bool desk_checked_ = false;
+  std::vector<std::string> encoders_;  // ListEncoders, for the approval.
+  std::string video_encoder_;          // This PC's own choice from it.
   bool multiscreen_enabled_ = false;
   bool virtual_on_ = false;
   bool show_managed_screens_ = false;
@@ -124,6 +131,7 @@ class HostSession : public std::enable_shared_from_this<HostSession> {
   std::shared_ptr<HostCapture> streamer_;
   std::shared_future<void> capture_stop_;
   std::shared_ptr<InputLane> lane_;
+  std::shared_ptr<GamepadLane> gamepad_;
   CaptureFormat format_;
   flutter::EncodableMap second_display_;
   // Protected by virtual_topology, including while provisioning off-thread.

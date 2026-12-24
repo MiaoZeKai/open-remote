@@ -220,6 +220,21 @@ void RemoteChannel::Handle(const flutter::MethodCall<EncodableValue>& call,
     }).detach();
     return;
   }
+  if (method == "videoCapabilities") {
+    auto shared = std::shared_ptr<flutter::MethodResult<EncodableValue>>(std::move(result));
+    // Opening the encoders and decoders takes a moment; keep the window alive.
+    std::thread([shared, adapter = Microsoft::WRL::ComPtr<IDXGIAdapter>(Adapter())] {
+      const auto encoders = HostEncoders();
+      const auto surfaces = VideoSurfaces::Create(adapter.Get());
+      const auto decoders = VideoDecoder::ListDecoders(surfaces.get());
+      OnMain([shared, encoders, decoders] {
+        shared->Success(EncodableValue(EncodableMap{
+            {V("encoders"), EncodableValue(flutter::EncodableList(encoders.begin(), encoders.end()))},
+            {V("decoders"), EncodableValue(flutter::EncodableList(decoders.begin(), decoders.end()))}}));
+      });
+    }).detach();
+    return;
+  }
   if (method == "hostMicrophoneSetupIssue") {
     if (HasVirtualMicrophone()) result->Success();
     else result->Success(V("windows-virtual-device-missing"));
@@ -255,6 +270,7 @@ void RemoteChannel::Handle(const flutter::MethodCall<EncodableValue>& call,
     std::string profile = json::Str(args, "profile", "high");
     if (profile == "high") profile = "uhd";
     const std::string sid = NewId();
+    VideoDecoder::SetSoftware(json::Bool(args, "softwareDecode"));
     auto* view = registrar_->GetView();
     auto session = std::make_shared<ViewerSession>(textures_, Adapter(), view ? view->GetNativeWindow() : nullptr,
                                                    sink("viewerEvent", sid, true));

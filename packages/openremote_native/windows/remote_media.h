@@ -113,6 +113,9 @@ bool ListsGpuEncoder(bool hevc);
 bool CanEncodeHevc();
 void NoteDeskHevc(bool supported);  // The desk helper's own probe (desk-codecs).
 bool CanEncodeHevcColor(uint8_t color);
+// What a user may pick, as "codec:backend" ("h264:software"), best first.
+// [hevc]: this PC encodes H.265, here or in the desk helper.
+std::vector<std::string> ListEncoders(bool hevc);
 
 // Media Foundation video decoder, picked from the frame kind and H.26x
 // headers. Feed complete access units from one thread;
@@ -141,9 +144,19 @@ class VideoDecoder {
   bool hardware() const;
   // The stream is H.265.
   bool hevc() const;
+  // Whether a picture came out since the last call, shown or not.
+  bool TakeDecoded();
   bool av1() const;
   static bool CanDecodeAv1(VideoSurfaces* surfaces);
   static bool CanDecodeHevc(VideoSurfaces* surfaces);
+  // CanDecodeHevc also accepts CPU decoding; this asks for the GPU.
+  static bool HardwareHevc(VideoSurfaces* surfaces);
+  // "codec:hardware" and "codec:software" for each way this PC decodes.
+  static std::vector<std::string> ListDecoders(VideoSurfaces* surfaces);
+  // The user's "software decoding" setting, for decoders opened from now on.
+  // AV1 and the colour streams have no CPU path and ignore it.
+  static void SetSoftware(bool on);
+  static bool software();
   static bool CanDecodeHevcColor(VideoSurfaces* surfaces, uint8_t color);
 
  private:
@@ -170,6 +183,7 @@ struct CaptureFormat {
   bool hevc = false;
   uint8_t color = 0;  // 1 = HEVC 4:4:4, 2 = HEVC Main 10 HDR.
   bool av1 = false;  // What the session negotiated.
+  std::string encoder;  // Backend picked by hand (EncoderTelemetry::backend); empty is automatic.
   bool prefer_dxgi = false;
   bool require_extended_display = false;  // A dedicated extension cannot become the primary screen.
   std::wstring display;  // Empty means the primary monitor.

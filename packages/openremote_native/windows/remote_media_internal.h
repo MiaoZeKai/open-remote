@@ -158,7 +158,8 @@ class VideoEncoder {
   // [send] gets the access units; with the GPU encoder, from its own thread.
   // [device] (optional) lets the GPU encoder take D3D11 textures.
   VideoEncoder(int width, int height, int fps, int bitrate, bool hardware, Send send, ID3D11Device* device = nullptr,
-               bool hevc = false, bool av1 = false, uint8_t color = 0, FILE* log = nullptr);
+               bool hevc = false, bool av1 = false, uint8_t color = 0, FILE* log = nullptr,
+               EncoderBackend preferred = EncoderBackend::Unknown);
   ~VideoEncoder();
 
   bool ok() const { return ok_; }

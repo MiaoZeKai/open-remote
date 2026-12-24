@@ -10,6 +10,13 @@ enum RemoteCodecs {
     VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
   }
 
+  /// "codec:hardware" for what this device decodes in hardware.
+  static var decoders: [String] {
+    (canDecodeHEVC ? ["h265:hardware"] : [])
+      + (VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) ? ["h264:hardware"] : [])
+      + (AV1VideoDecoder.supported ? ["av1:hardware"] : [])
+  }
+
   static func argument(hevc: Bool) -> String {
     hevc ? "h265,h264" : "h264"
   }

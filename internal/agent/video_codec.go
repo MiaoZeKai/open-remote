@@ -105,6 +105,7 @@ func (s *hostSession) selectVideoCodec(answer *webrtc.SessionDescription) (strin
 		return "", err
 	}
 	s.codecPreference = hostio.CodecAuto
+	s.softDecodeH265 = slices.Contains(hostio.AdvertisedSoftCodecs(answer.SDP), hostio.CodecH265)
 	if s.videoTracks != nil {
 		for _, codec := range candidates {
 			if hostio.IsHEVCColor(codec) {
@@ -113,6 +114,7 @@ func (s *hostSession) selectVideoCodec(answer *webrtc.SessionDescription) (strin
 			if s.codecTrackAccepted(answer, codec) {
 				s.codecOptions = append(s.codecOptions, hostio.VideoCodecOption{
 					Codec: codec, Hardware: codec != hostio.CodecH264 || s.config.HardwareH264,
+					Encoders: hostio.EncodersFor(s.encoders, codec),
 				})
 			} else if codec != hostio.CodecAV1 {
 				// Older peers may only accept the original video line. Keep
@@ -138,8 +140,18 @@ func (s *hostSession) selectVideoCodec(answer *webrtc.SessionDescription) (strin
 		}
 	}
 	// AV1 is available through manual selection. Automatic mode prefers
-	// hardware H.265 and uses H.264 for the compatibility fallback.
+	// hardware H.265 and uses H.264 for the compatibility fallback. When the
+	// viewer decodes H.265 only on the CPU, that order is reversed.
 	candidates = slices.DeleteFunc(candidates, func(codec string) bool { return codec == hostio.CodecAV1 || hostio.IsHEVCColor(codec) })
+	if s.softDecodeH265 && slices.Contains(candidates, hostio.CodecH265) {
+		candidates = slices.DeleteFunc(candidates, func(codec string) bool { return codec == hostio.CodecH265 })
+		candidates = append(candidates, hostio.CodecH265)
+	}
+	// The host owner's codec comes first; the others stay as fallbacks.
+	if s.hostCodec != "" && (slices.Contains(candidates, s.hostCodec) || s.codecAvailable(s.hostCodec)) {
+		candidates = slices.DeleteFunc(candidates, func(codec string) bool { return codec == s.hostCodec })
+		candidates = slices.Insert(candidates, 0, s.hostCodec)
+	}
 	if len(candidates) == 0 {
 		return "", fmt.Errorf("双方没有兼容的视频编码")
 	}
@@ -158,6 +170,7 @@ func (s *hostSession) selectVideoCodec(answer *webrtc.SessionDescription) (strin
 	var lastError string
 	for i, codec := range candidates {
 		event := s.videoEvent("prepare-video", codec)
+		event.Backend = s.backendFor(codec, "")
 		event.ID = strconv.Itoa(i + 1)
 		s.preparedPicture = nil
 		s.events.send(event)
@@ -165,6 +178,7 @@ func (s *hostSession) selectVideoCodec(answer *webrtc.SessionDescription) (strin
 			return "", err
 		}
 		if lastError == "" {
+			s.videoBackend = event.Backend
 			return codec, nil
 		}
 	}

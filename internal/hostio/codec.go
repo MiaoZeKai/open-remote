@@ -81,10 +81,14 @@ func ParseCodecs(list string) []string {
 
 // AdvertiseCodecs adds [codecs] to a session description, after its t= line.
 func AdvertiseCodecs(sdp string, codecs []string) string {
+	return advertise(sdp, codecAttribute, codecs)
+}
+
+func advertise(sdp, attribute string, codecs []string) string {
 	if len(codecs) == 0 {
 		return sdp
 	}
-	line := codecAttribute + strings.Join(codecs, ",") + "\r\n"
+	line := attribute + strings.Join(codecs, ",") + "\r\n"
 	if i := strings.Index(sdp, "\nt="); i >= 0 {
 		if end := strings.Index(sdp[i+1:], "\n"); end >= 0 {
 			at := i + 1 + end + 1
@@ -95,14 +99,29 @@ func AdvertiseCodecs(sdp string, codecs []string) string {
 }
 
 // AdvertisedCodecs reads what AdvertiseCodecs added (nil: nothing).
-func AdvertisedCodecs(sdp string) []string {
+func AdvertisedCodecs(sdp string) []string { return advertised(sdp, codecAttribute) }
+
+func advertised(sdp, attribute string) []string {
 	for _, line := range strings.Split(sdp, "\n") {
-		if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), codecAttribute); ok {
+		if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), attribute); ok {
 			return ParseCodecs(rest)
 		}
 	}
 	return nil
 }
+
+// softCodecAttribute names the advertised codecs the viewer's machine only
+// decodes on the CPU. They stay in codecAttribute, so they remain available by
+// hand and older hosts, which ignore this line, behave as before.
+const softCodecAttribute = "a=x-openremote-soft-codecs:"
+
+// AdvertiseSoftCodecs adds [codecs] to a session description, after its t= line.
+func AdvertiseSoftCodecs(sdp string, codecs []string) string {
+	return advertise(sdp, softCodecAttribute, codecs)
+}
+
+// AdvertisedSoftCodecs reads what AdvertiseSoftCodecs added (nil: nothing).
+func AdvertisedSoftCodecs(sdp string) []string { return advertised(sdp, softCodecAttribute) }
 
 // CompatibleVideoCodecs lists the shared native codecs. H.264 is the
 // baseline for legacy viewers that do not advertise a decoder list.
@@ -122,6 +141,37 @@ const CodecNormalColor = "normal"
 type VideoCodecOption struct {
 	Codec    string `json:"codec"`
 	Hardware bool   `json:"hardware,omitempty"`
+	// Encoders are the host's selectable backends for this codec, best first.
+	Encoders []string `json:"encoders,omitempty"`
+	// Set by the viewer for its own interface: this machine decodes on the CPU.
+	SoftwareDecode bool `json:"softwareDecode,omitempty"`
+}
+
+// SplitCodecChoice separates "h264:software" into its codec and encoder
+// backend. A plain codec has no backend.
+func SplitCodecChoice(choice string) (codec, backend string) {
+	codec, backend, _ = strings.Cut(choice, ":")
+	return codec, backend
+}
+
+// JoinCodecChoice is the reverse of SplitCodecChoice.
+func JoinCodecChoice(codec, backend string) string {
+	if backend == "" {
+		return codec
+	}
+	return codec + ":" + backend
+}
+
+// EncodersFor returns the backends listed for codec, in order.
+func EncodersFor(encoders []string, codec string) []string {
+	var backends []string
+	for _, item := range encoders {
+		name, backend := SplitCodecChoice(item)
+		if name == codec && ValidEncoderBackend(backend) != "" && !slices.Contains(backends, backend) {
+			backends = append(backends, backend)
+		}
+	}
+	return backends
 }
 
 func ValidCodecPreference(codec string) bool {
@@ -129,6 +179,6 @@ func ValidCodecPreference(codec string) bool {
 }
 
 func ValidCodecRequest(m QualityMessage) bool {
-	return ValidQualityID(m.ID) && (m.Kind == "set-codec" && (ValidCodecPreference(m.Preference) || m.Preference == CodecNormalColor) ||
+	return ValidQualityID(m.ID) && ValidEncoderBackend(m.PreferredBackend) == m.PreferredBackend && (m.Kind == "set-codec" && (ValidCodecPreference(m.Preference) || m.Preference == CodecNormalColor) ||
 		(m.Kind == "codec-received" || m.Kind == "codec-presented" && IsAdvancedColor(m.Codec)) && ValidCodecPreference(m.Codec) && m.Codec != CodecAuto)
 }

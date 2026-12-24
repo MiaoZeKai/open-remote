@@ -601,6 +601,7 @@ class _Session {
     }
   }
 
+  final _decodeWatch = DecodeFailureWatch();
   final _audio = Queue<Completer<void>>();
   final _video = Queue<Completer<void>>();
 
@@ -611,7 +612,11 @@ class _Session {
         'kind': kind,
         'bytes': data,
       });
-      if (m == null || stopped) return;
+      if (stopped) return;
+      if (kind == 1 && _decodeWatch.observe(decoded: m != null)) {
+        emit({'kind': 'decode-failed'});
+      }
+      if (m == null) return;
       if (m['textureFps'] is num) {
         emit({'kind': 'linux-render-rate', ...m});
       }
@@ -632,6 +637,34 @@ class _Session {
     } finally {
       done.complete();
     }
+  }
+}
+
+/// Finds a decoder that gives no picture while video keeps arriving. Reports
+/// once until a picture decodes again. Short losses recover on a keyframe.
+class DecodeFailureWatch {
+  final _clock = Stopwatch()..start();
+  Duration? _since;
+  Duration _last = Duration.zero;
+  int _frames = 0;
+  bool _reported = false;
+
+  bool observe({required bool decoded, Duration? at}) {
+    final now = at ?? _clock.elapsed;
+    final pause = now - _last;
+    _last = now;
+    if (decoded) {
+      _since = null;
+      _reported = false;
+      return false;
+    }
+    if (_since == null || pause > const Duration(seconds: 1)) {
+      _since = now;
+      _frames = 0;
+    }
+    _frames++;
+    if (_reported || _frames < 10 || now - _since! < const Duration(seconds: 3)) return false;
+    return _reported = true;
   }
 }
 

@@ -89,6 +89,9 @@ internal class RemoteChannel(
                 }
                 result.success(null)
             }
+            "videoCapabilities" -> result.success(
+                mapOf("encoders" to emptyList<String>(), "decoders" to RemoteVideoDecoder.decoders()),
+            )
             "viewerStart" -> {
                 val server = args["server"] as? String
                 val token = args["token"] as? String
@@ -194,7 +197,8 @@ internal class RemoteChannel(
                 result.success(null)
             }
             "viewerStop" -> {
-                viewers[id]?.stop()
+                if (call.argument<Boolean>("keepPicture") == true) viewers[id]?.disconnect()
+                else viewers[id]?.stop()
                 result.success(null)
             }
             else -> result.notImplemented()

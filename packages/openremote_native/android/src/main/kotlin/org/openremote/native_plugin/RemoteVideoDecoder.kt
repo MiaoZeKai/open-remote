@@ -25,6 +25,36 @@ internal interface VideoOutput {
     fun release()
 }
 
+/**
+ * Finds a decoder that gives no picture while video keeps arriving. Reports
+ * once until a picture decodes again. Short losses recover on a keyframe.
+ */
+internal class DecodeFailureWatch {
+    private var sinceNs = 0L
+    private var lastNs = 0L
+    private var frames = 0
+    private var reported = false
+
+    fun observe(decoded: Boolean, nowNs: Long): Boolean {
+        val pause = nowNs - lastNs
+        lastNs = nowNs
+        if (decoded) {
+            frames = 0
+            reported = false
+            return false
+        }
+        // A pause in the video, such as an app in the background, is not a failure.
+        if (frames == 0 || pause > 1_000_000_000L) {
+            sinceNs = nowNs
+            frames = 0
+        }
+        frames++
+        if (reported || frames < 10 || nowNs - sinceNs < 3_000_000_000L) return false
+        reported = true
+        return true
+    }
+}
+
 /** Hardware H.264, H.265 and AV1 decoding. Call [decode] serially. */
 internal class RemoteVideoDecoder(
     private val producer: VideoOutput,
@@ -738,6 +768,16 @@ internal class RemoteVideoDecoder(
             if (canDecodeHevcHardware()) add("h265")
             add("h264")
         }.joinToString(",")
+
+        /** "codec:hardware" for what this device decodes in hardware. */
+        fun decoders(): List<String> = buildList {
+            if (canDecodeHevcHardware()) add("h265:hardware")
+            if (regularCodecInfos.any { info ->
+                    !info.isEncoder && isHardware(info) &&
+                        info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) }
+                }) add("h264:hardware")
+            if (av1HardwareDecoders().isNotEmpty()) add("av1:hardware")
+        }
 
         fun hdrSupported(): Boolean = hdrHardwareDecoders().isNotEmpty()
 

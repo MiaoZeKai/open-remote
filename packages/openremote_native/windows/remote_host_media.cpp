@@ -317,6 +317,7 @@ void HostSession::StartCodecChange() {
   const auto codec = json::Str(codec_change_event_, "codec");
   format_.hevc = codec == "h265" || codec == "h265-444" || codec == "h265-hdr";
   format_.av1 = codec == "av1";
+  format_.encoder = json::Str(codec_change_event_, "backend");
   format_.color = codec == "h265-444" ? 1 : codec == "h265-hdr" ? 2 : 0;
   std::weak_ptr<HostSession> weak = shared_from_this();
   Capture(

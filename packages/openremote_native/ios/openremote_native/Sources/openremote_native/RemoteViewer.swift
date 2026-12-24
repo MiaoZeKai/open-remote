@@ -262,6 +262,7 @@ final class RemoteViewerSession {
   private var pendingHDRDisplay: (UInt32, [String: Any])?
   private var coreHandle: Int64 = 0
   private var callbackToken: UInt = 0
+  private var decodeWatch = DecodeFailureWatch()  // decodeQueue
   private let decodeQueue = DispatchQueue(label: "org.openremote.app.ios.decode", qos: .userInteractive)
   private let sendQueue = DispatchQueue(label: "org.openremote.app.ios.send", qos: .userInteractive)
   private let audio = RemoteAudioPlayer()
@@ -321,6 +322,7 @@ final class RemoteViewerSession {
   private var ended = false
   private var retainPicture = false
   private var waitingForRelease = false
+  private var pictureKept = false
   private let onEvent: ([String: Any]) -> Void
 
   init(
@@ -398,7 +400,11 @@ final class RemoteViewerSession {
         guard let self, let decoder = self.decoder else { return }
         let started = DispatchTime.now()
         let av1 = kind == frameKindAV1
-        let received: (() -> Void)? = receiveStart == nil ? nil : { self.receiveStats.record(receiveStart) }
+        var decodedPicture = false
+        let received = {
+          decodedPicture = true
+          self.receiveStats.record(receiveStart)
+        }
         self.decodedColor = false
         if let color = self.colorDecoder {
           color.decode(body, onDecoded: received)
@@ -406,6 +412,9 @@ final class RemoteViewerSession {
           self.av1Decoder?.decode(body, onDecoded: received)
         } else {
           decoder.decode(body, onDecoded: received)
+        }
+        if self.colorDecoder == nil, self.decodeWatch.observe(decoded: decodedPicture) {
+          DispatchQueue.main.async { self.emit(["kind": "decode-failed"]) }
         }
         let codec = av1 ? "AV1" : decoder.hevc ? "H.265" : "H.264"
         let name = "\(codec) · VideoToolbox"
@@ -617,7 +626,7 @@ final class RemoteViewerSession {
   private func emit(_ event: [String: Any]) {
     guard !closed || event["kind"] as? String == "ended" else { return }
     if event["kind"] as? String == "error" {
-      retainPicture = ["session_rejoin", "network_unavailable"].contains(event["errorCode"] as? String ?? "")
+      retainPicture = ["session_rejoin", "network_unavailable", "recovery_failed", "signal_disconnected"].contains(event["errorCode"] as? String ?? "")
     }
     if event["kind"] as? String == "route", let path = pathMonitor?.currentPath {
       var sample = event
@@ -760,7 +769,8 @@ final class RemoteViewerSession {
   func quality(_ value: [String: Any]) {
     guard let kind = value["kind"] as? String,
       ["multiscreen-set", "quality-set", "video-format-set", "video-codec-set", "display-mode-set", "session-set", "cursor-stream", "display-set", "display-add", "display-remove", "display-config", "display-primary", "display-confirm", "display-retry", "unlock-request",
-       "window-list-request", "window-open", "window-close", "window-resize", "window-focus", "window-keyframe", "window-main-pause"].contains(kind)
+       "window-list-request", "window-open", "window-close", "window-resize", "window-focus", "window-keyframe", "window-main-pause",
+       "gamepad-connect", "gamepad-state", "gamepad-disconnect"].contains(kind)
     else { return }
     send(value)
   }
@@ -882,13 +892,7 @@ final class RemoteViewerSession {
     multiScreenTextures.removeAll()
     for entry in windowTextures.values { entry.texture.dispose() }
     windowTextures.removeAll()
-    send(["kind": "input", "input": ["kind": "release"]])
-    send(["kind": "stop"])
-    let handle = coreHandle
-    coreHandle = 0
-    if handle > 0 {
-      sendQueue.async { openremote_viewer_stop(handle) }
-    }
+    closeCore()
     if waitingForRelease { finish() }
     decodeQueue.async { [weak self] in
       self?.decoder = nil
@@ -898,7 +902,33 @@ final class RemoteViewerSession {
     }
   }
 
+  private func closeCore() {
+    send(["kind": "input", "input": ["kind": "release"]])
+    send(["kind": "stop"])
+    let handle = coreHandle
+    coreHandle = 0
+    if handle > 0 {
+      sendQueue.async { openremote_viewer_stop(handle) }
+    }
+  }
+
+  /// Ends the session but leaves the last frame in its texture until `stop`.
+  func disconnect() {
+    guard !closed, !pictureKept else { return }
+    pictureKept = true
+    pathMonitor?.cancel()
+    stopMicrophone()
+    network?.stop()
+    network = nil
+    audio.stop()
+    closeCore()
+  }
+
   fileprivate func finish() {
+    if pictureKept && !closed {
+      waitingForRelease = true
+      return
+    }
     // EOF may beat Flutter's retry callback. Keep the texture registered
     // until viewerStop (first replacement frame or recovery cancellation).
     if retainPicture && !closed {

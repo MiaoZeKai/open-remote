@@ -495,12 +495,15 @@ final class RemoteViewerSession {
     windowViewer.sendInput = { [weak self] in self?.input($0) }
     windowViewer.sendCommand = { [weak self] in self?.send($0) }
     windowViewer.onEvent = { [weak self] in self?.emit($0) }
-    let colorCodecs =
+    // 4:4:4, HDR and AV1 have no CPU path here.
+    let software = VideoDecoder.software
+    let colorCodecs = software ? "" :
       [VideoDecoder.supportsColor("h265-444") ? ",h265-444" : "",
        texture.nativeVideo != nil && RemoteNativeVideo.supportsHDR && VideoDecoder.supportsColor("h265-hdr") ? ",h265-hdr" : ""].joined()
     let legacyCodecs = RemoteCodecs.argument(hevc: RemoteCodecs.canDecodeHEVC) + colorCodecs
-    let codecs = AV1VideoDecoder.supported ? "av1," + legacyCodecs : legacyCodecs
+    let codecs = !software && AV1VideoDecoder.supported ? "av1," + legacyCodecs : legacyCodecs
     process.arguments = ["viewer", "-server", server, "-codecs", codecs]
+      + (software ? ["-soft-codecs", legacyCodecs] : [])
     process.environment = RemoteHelper.environment
     process.standardInput = inputPipe
     process.standardOutput = outputPipe
@@ -558,6 +561,7 @@ final class RemoteViewerSession {
       let recoverStalls = true
       var stallRecovery = DecoderStallRecovery()
       let stallDiagnostics = recoverStalls ? DecoderStallDiagnostics() : nil
+      var decodeWatch = DecodeFailureWatch()
       let stallLog = Logger(subsystem: "org.openremote.app", category: "decoder-recovery")
       var lastMultiScreenPicture: UInt8?
       RemoteFrame.read(from: output) { kind, body in
@@ -565,7 +569,11 @@ final class RemoteViewerSession {
         case RemoteFrame.video, RemoteFrame.av1, RemoteFrame.videoTimed, RemoteFrame.av1Timed:
           let (kind, body, receiveStart) = unpackReceiveTiming(kind, body)
           guard kind != 0 else { break }
-          let received: (() -> Void)? = receiveStart == nil ? nil : { receiveStats.record(receiveStart) }
+          var decodedPicture = false
+          let received = {
+            decodedPicture = true
+            receiveStats.record(receiveStart)
+          }
           let started = DispatchTime.now()
           let before = texture.publication
           let av1 = kind == RemoteFrame.av1
@@ -600,9 +608,12 @@ final class RemoteViewerSession {
             _ = stallDiagnostics?.takeFailure()
             stallRecovery.interrupt()
           }
+          if colorDecoder == nil, decodeWatch.observe(decoded: decodedPicture) {
+            DispatchQueue.main.async { self?.emit(["kind": "decode-failed"]) }
+          }
           // Say which codec is decoded (once, and again if it changes).
           let codec = av1 ? "AV1" : decoder.hevc ? "H.265" : "H.264"
-          let name = "\(codec) · VideoToolbox (GPU)"
+          let name = "\(codec) · VideoToolbox (\(av1 || decoder.usingHardware ? "GPU" : "CPU"))"
           if colorDecoder == nil, name != reported, av1 ? av1Decoder.ready : !decoder.needsKeyframe {
             reported = name
             DispatchQueue.main.async { self?.emit(["kind": "decoder", "decoder": name]) }

@@ -6,6 +6,7 @@
 #include "remote_channel_internal.h"
 #include "remote_audio.h"
 #include "remote_clipboard.h"
+#include "virtual_gamepad.h"
 
 #include <objbase.h>
 #include <share.h>
@@ -292,6 +293,28 @@ void InstallVirtualMicrophone(std::function<void(const char*)> completion) {
       }
     }
     OnMain([finish, error] { finish(error); });
+  }).detach();
+}
+
+void InstallGamepadDriver(std::function<void(const char*)> completion) {
+  std::thread([completion = std::move(completion)] {
+    static std::mutex installing;
+    std::lock_guard<std::mutex> lock(installing);
+    if (HasGamepadDriver()) return completion(nullptr);
+    Process child;
+    if (!Spawn(L"service gamepad-install", &child)) return completion("gamepad-driver-install-failed");
+    ::CloseHandle(child.input);
+    ::CloseHandle(child.output);
+    const auto result = ::WaitForSingleObject(child.process, INFINITE);
+    DWORD exit = 1;
+    ::GetExitCodeProcess(child.process, &exit);
+    ::CloseHandle(child.process);
+    if (result != WAIT_OBJECT_0 || exit != 0) return completion("gamepad-driver-install-failed");
+    for (int attempt = 0; attempt < 16; ++attempt) {
+      if (HasGamepadDriver()) return completion(nullptr);
+      ::Sleep(500);
+    }
+    completion("gamepad-driver-restart-required");
   }).detach();
 }
 

@@ -49,6 +49,8 @@ list(APPEND PLUGIN_SOURCES
   "remote_host_media.cpp"
   "remote_host_session.h"
   "remote_input.h"
+  "virtual_gamepad.cpp"
+  "virtual_gamepad.h"
   "remote_json.h"
   "remote_media.h"
   "remote_media_internal.h"
@@ -123,7 +125,9 @@ target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
 target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin wlanapi dbghelp psapi advapi32 bcrypt comctl32 crypt32 shell32 dwmapi imm32 pdh windowscodecs ole32 oleaut32
-  mfplat mfuuid wmcodecdspuuid strmiids d3d11 dxgi iphlpapi windowsapp winmm wtsapi32 version opus)
+  mfplat mfuuid wmcodecdspuuid strmiids d3d11 dxgi iphlpapi windowsapp winmm wtsapi32 version setupapi opus)
+# SYSTEM: the driver interface headers do not pass our warning level.
+target_include_directories(${PLUGIN_NAME} SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vigem")
 # Pixel and sample arithmetic narrows on purpose.
 target_compile_options(${PLUGIN_NAME} PRIVATE /wd4244 /wd4267 /utf-8)
 target_compile_definitions(${PLUGIN_NAME} PRIVATE NOMINMAX)
