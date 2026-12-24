@@ -31,14 +31,21 @@ type fixture struct {
 	address string
 }
 
-func fixtureFor(t *testing.T, id string) fixture {
+func fixtureFor(t testing.TB, id string) fixture {
+	t.Helper()
+	return fixtureOn(t, id, net.IP.IsLoopback, routable)
+}
+func fixtureOn(t testing.TB, id string, allowed, routed func(net.IP) bool, internet ...func(net.IP) bool) fixture {
 	t.Helper()
 	events := make(chan event, 64)
 	n, err := newNode(t.Context(), command{Device: Device{ID: strings.Repeat(id, 32), Name: "desktop " + id, Platform: "windows"}, Seed: hex.EncodeToString(randBytes()), Visible: true}, func(e event) { events <- e })
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.allowed = func(ip net.IP) bool { return ip.IsLoopback() }
+	n.allowed, n.routable = allowed, routed
+	for _, f := range internet {
+		n.internet = f
+	}
 	server := httptest.NewServer(http.HandlerFunc(n.bridge))
 	t.Cleanup(server.Close)
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")

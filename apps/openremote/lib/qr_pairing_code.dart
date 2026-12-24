@@ -13,44 +13,91 @@ const maxQrPairingAddresses = 8;
 final _loginCode = RegExp(r'^[a-f0-9]{48}$');
 final _keyPattern = RegExp(r'^[a-f0-9]{64}$');
 
-String lanPairingQr(String address) => Uri(
-  scheme: 'openremote',
-  host: 'lan',
-  queryParameters: {'address': address},
-).toString();
+/// What a host's pairing code says. [ticket] and [pin] are present only while
+/// the host accepts public addresses: the ticket admits one stranger once, and
+/// the pin names the host's key, so nobody else can answer in its place.
+class LanInvite {
+  const LanInvite(this.addresses, {this.ticket, this.pin});
+  final List<String> addresses;
+  final String? ticket, pin;
 
-/// Accept only a single address. The LAN directory checks the subnet, port
-/// and this device's addresses before starting discovery.
-String? lanAddressFromQr(Uri uri) {
-  if (uri.scheme != 'openremote' ||
-      uri.authority != 'lan' ||
-      uri.path.isNotEmpty ||
-      uri.hasFragment) {
-    return null;
-  }
-  try {
-    final query = uri.queryParametersAll;
-    final values = query['address'];
-    if (query.length == 1 && values != null && values.length == 1) {
-      return values.single;
+  bool get open => ticket != null && pin != null;
+
+  /// Carry every address of the host. The scanning device may share only one
+  /// of its networks, such as Tailscale on mobile data.
+  String get link => Uri(
+    scheme: 'openremote',
+    host: 'lan',
+    queryParameters: {
+      'address': addresses.take(maxQrPairingAddresses),
+      if (open) ...{'ticket': ticket!, 'pin': pin!},
+    },
+  ).toString();
+
+  /// The LAN directory checks the subnet, port and this device's addresses
+  /// before trying any of them.
+  static LanInvite? parse(Uri uri) {
+    if (uri.scheme != 'openremote' ||
+        uri.authority != 'lan' ||
+        uri.path.isNotEmpty ||
+        uri.hasFragment) {
+      return null;
     }
-  } on FormatException {
-    return null;
-  } on ArgumentError {
+    try {
+      final query = uri.queryParametersAll;
+      final addresses = query['address'];
+      if (addresses == null || addresses.length > maxQrPairingAddresses) {
+        return null;
+      }
+      if (query.length == 1) return LanInvite(addresses);
+      if (query case {
+        'ticket': [final ticket],
+        'pin': [final pin],
+      } when query.length == 3 &&
+          _keyPattern.hasMatch(ticket) &&
+          _keyPattern.hasMatch(pin)) {
+        return LanInvite(addresses, ticket: ticket, pin: pin);
+      }
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
     return null;
   }
-  return null;
+}
+
+List<int>? _ipv4(String address) {
+  final octets = address.split('.').map(int.tryParse).toList();
+  if (octets.length != 4 ||
+      octets.any((octet) => octet == null || octet < 0 || octet > 255) ||
+      octets.join('.') != address) {
+    return null;
+  }
+  return octets.cast<int>();
+}
+
+/// An address on the internet. Some schools and companies use such addresses
+/// inside their own network. Mirrors publicAddress in internal/lan.
+bool isPublicPairingAddress(String address) {
+  final octets = _ipv4(address);
+  if (octets == null || isQrPairingAddress(address)) return false;
+  final [a, b, c, _] = octets;
+  return !(a == 0 ||
+      a == 127 ||
+      a >= 224 ||
+      a == 192 && b == 0 && (c == 0 || c == 2) ||
+      a == 192 && b == 88 && c == 99 ||
+      // Proxy software hands these out as fake addresses.
+      a == 198 && (b == 18 || b == 19) ||
+      a == 198 && b == 51 && c == 100 ||
+      a == 203 && b == 0 && c == 113);
 }
 
 bool isQrPairingAddress(String address) {
-  final parts = address.split('.');
-  if (parts.length != 4) return false;
-  final octets = parts.map(int.tryParse).toList();
-  if (octets.any((octet) => octet == null || octet < 0 || octet > 255)) {
-    return false;
-  }
-  if (octets.join('.') != address) return false;
-  final a = octets[0]!, b = octets[1]!;
+  final octets = _ipv4(address);
+  if (octets == null) return false;
+  final a = octets[0], b = octets[1];
   return a == 10 ||
       a == 192 && b == 168 ||
       a == 172 && b >= 16 && b <= 31 ||

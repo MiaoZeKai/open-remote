@@ -106,7 +106,7 @@ class _LanQrSignInState extends State<LanQrSignIn> {
     } on ORClientFailure catch (error) {
       if (_active(attempt)) {
         setState(
-          () => _error = error.message ?? S.of(context).qrLanConnectFailed,
+          () => _error = S.of(context).reason(error.message) ?? S.of(context).qrLanConnectFailed,
         );
       }
       rethrow;
@@ -142,7 +142,7 @@ class _LanQrSignInState extends State<LanQrSignIn> {
       } else if (error.code != ORClientFailure.network || _claimed) {
         _poll?.cancel();
         if (_claimed) unawaited(client.signOut());
-        setState(() => _error = error.message ?? S.of(context).loginFailed);
+        setState(() => _error = S.of(context).reason(error.message) ?? S.of(context).loginFailed);
       }
     } finally {
       if (_active(attempt)) _checking = false;

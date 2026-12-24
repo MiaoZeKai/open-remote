@@ -235,7 +235,8 @@ abstract class _OpenRemoteClientBase {
     );
   }
 
-  /// Loopback, RFC 1918 IPv4, `.local` and single-label hosts.
+  /// Loopback, RFC 1918 IPv4, Tailscale (100.64.0.0/10), `.local` and
+  /// single-label hosts.
   static bool _isPrivateHost(String host) {
     final h = host.toLowerCase();
     if (h == 'localhost' ||
@@ -249,6 +250,7 @@ abstract class _OpenRemoteClientBase {
     final a = parts[0]!, b = parts[1]!;
     return a == 127 ||
         a == 10 ||
+        (a == 100 && b >= 64 && b <= 127) ||
         (a == 172 && b >= 16 && b <= 31) ||
         (a == 192 && b == 168);
   }

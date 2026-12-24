@@ -7,6 +7,7 @@ package lan
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
@@ -93,7 +94,12 @@ func (n *node) bridge(rw http.ResponseWriter, r *http.Request) {
 	}()
 	if viewer {
 		if err := n.outgoing(ctx, w, dest); err != nil {
-			_ = w.write(ctx, message{Kind: "error", Error: "局域网设备未连接、忙碌或已拒绝请求"})
+			var dial *net.OpError
+			reason := message{Kind: "error", ErrorCode: proto.ErrLANNoAnswer, Error: "对方设备没有响应，请稍后重试"}
+			if errors.As(err, &dial) && dial.Op == "dial" {
+				reason.ErrorCode, reason.Error = proto.ErrLANUnreachable, "找不到设备，请确认两端在同一局域网或组网内"
+			}
+			_ = w.write(ctx, reason)
 		}
 		return
 	}
@@ -169,7 +175,7 @@ func (n *node) outgoing(ctx context.Context, w *worker, p identity) error {
 	n.mu.Lock()
 	address := n.address[p.ID]
 	n.mu.Unlock()
-	return n.dial(address, func(c *wire) error {
+	return n.dial(address, true, func(c *wire) error {
 		if !n.track(c, p.ID) || c.pin != p.Pin {
 			return errDenied
 		}
@@ -193,11 +199,11 @@ func (n *node) outgoing(ctx context.Context, w *worker, p identity) error {
 			}
 		}
 		if grant.Kind == "busy" || grant.Kind == "denied" {
-			desc := "设备正在被其他设备使用，请稍后重试"
+			code, desc := proto.ErrIncomingSession, "其他设备正在控制这台电脑"
 			if grant.Kind == "denied" {
-				desc = "对方未同意本次连接，原会话已保留"
+				code, desc = proto.ErrDeclined, "对方未同意连接"
 			}
-			return w.write(ctx, message{Kind: "error", Error: desc})
+			return w.write(ctx, message{Kind: "error", ErrorCode: code, Error: desc})
 		}
 		if grant.Kind != "accepted" || !validGrant(join.Mode, grant) {
 			return errDenied
@@ -251,7 +257,14 @@ func (n *node) incoming(c *wire, p identity, h hello) error {
 		return errDenied
 	}
 	approval, ok := w.next(n.ctx, "approval", 46*time.Second)
-	if !ok || !validGrant(h.Mode, approval) || !n.track(c, p.ID) {
+	if !n.track(c, p.ID) {
+		return errDenied
+	}
+	if !ok || approval.Mode == "deny" {
+		_ = c.write(message{Kind: "denied"})
+		return errDenied
+	}
+	if !validGrant(h.Mode, approval) {
 		return errDenied
 	}
 	grant := accept(approval, h.Profile)
@@ -263,7 +276,11 @@ func (n *node) incoming(c *wire, p identity, h hello) error {
 
 // Accept only UDP host candidates on the authenticated TCP path, including
 // on multi-homed computers. Never forward arbitrary URLs or TURN credentials.
-func description(m message, kind string, ip net.IP) (message, error) {
+//
+// A subnet router may translate the viewer's address, so the host sees the
+// router instead. With translated set, drop those private candidates: the
+// viewer still reaches the host, which learns the return path from its checks.
+func description(m message, kind string, ip net.IP, translated bool) (message, error) {
 	if m.Kind != kind || len(m.SDP) > 64<<10 {
 		return message{}, errDenied
 	}
@@ -271,30 +288,48 @@ func description(m message, kind string, ip net.IP) (message, error) {
 	if desc.Unmarshal([]byte(m.SDP)) != nil {
 		return message{}, errDenied
 	}
-	found := false
-	check := func(attrs []sdp.Attribute) bool {
-		for _, a := range attrs {
+	found, dropped := false, false
+	check := func(attrs *[]sdp.Attribute) bool {
+		kept := make([]sdp.Attribute, 0, len(*attrs))
+		for _, a := range *attrs {
 			if !strings.EqualFold(a.Key, "candidate") {
+				kept = append(kept, a)
 				continue
 			}
 			f := strings.Fields(a.Value)
-			if len(f) < 8 || !strings.EqualFold(f[2], "udp") || !ip.Equal(net.ParseIP(f[4])) || f[6] != "typ" || f[7] != "host" {
+			if len(f) < 8 || !strings.EqualFold(f[2], "udp") || f[6] != "typ" || f[7] != "host" {
 				return false
 			}
 			found = true
+			if addr := net.ParseIP(f[4]); !ip.Equal(addr) {
+				if !translated || !routable(addr) {
+					return false
+				}
+				dropped = true
+				continue
+			}
+			kept = append(kept, a)
 		}
+		*attrs = kept
 		return true
 	}
-	if !check(desc.Attributes) {
+	if !check(&desc.Attributes) {
 		return message{}, errDenied
 	}
 	for _, d := range desc.MediaDescriptions {
-		if !check(d.Attributes) {
+		if !check(&d.Attributes) {
 			return message{}, errDenied
 		}
 	}
 	if !found {
 		return message{}, errDenied
+	}
+	if dropped {
+		out, err := desc.Marshal()
+		if err != nil {
+			return message{}, err
+		}
+		m.SDP = string(out)
 	}
 	return message{Kind: kind, SDP: m.SDP}, nil
 }
@@ -312,7 +347,7 @@ func (n *node) exchange(w *worker, c *wire, grant message, host bool, slot *desk
 			if !ok {
 				return errDenied
 			}
-			msg, err := description(m, kind, local)
+			msg, err := description(m, kind, local, false)
 			if err != nil {
 				return err
 			}
@@ -325,7 +360,7 @@ func (n *node) exchange(w *worker, c *wire, grant message, host bool, slot *desk
 			if err := c.read(&m); err != nil {
 				return err
 			}
-			msg, err := description(m, kind, remote)
+			msg, err := description(m, kind, remote, host)
 			if err != nil {
 				return err
 			}

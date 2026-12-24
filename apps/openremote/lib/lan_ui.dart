@@ -5,6 +5,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:openremote_ui/openremote_ui.dart';
 
@@ -15,7 +16,7 @@ import 'macos_app.dart';
 import 'mock.dart';
 import 'pages/controlled.dart' show platformOf;
 import 'pages/qr_approval.dart' show canScanQr, openQrScanner;
-import 'qr_pairing_code.dart' show lanPairingQr;
+import 'qr_pairing_code.dart' show isPublicPairingAddress, maxQrPairingAddresses;
 import 'state.dart';
 import 'strings.dart';
 
@@ -79,13 +80,13 @@ void installLanDialogs(AppState state) {
     if (MacApp.supported) unawaited(MacApp.showIncomingRequest());
     return _confirm(context, s.quickLaunch, s.lanShareApps(name), s.accept);
   };
-  lan.pairingFailed = () {
-    final context = rootNavigatorKey.currentContext;
+  lan.pairingFailed = ([reason]) {
+    final context = rootNavigatorKey.currentState?.overlay?.context;
     if (context != null) {
       final s = S.of(context);
       showOUToast(
         context,
-        lan.identityUnavailable ? s.lanKeyUnavailable : s.lanFailure,
+        lan.identityUnavailable ? s.lanKeyUnavailable : s.lanFailureFor(reason),
       );
     }
   };
@@ -172,8 +173,48 @@ void installLanDialogs(AppState state) {
   };
 }
 
+/// The same switch in the pairing list and in Settings.
+class LanPublicRow extends StatelessWidget {
+  const LanPublicRow(this.lan, {super.key, this.icon});
+  final LanDirectory lan;
+  final IconData? icon;
+
+  Future<void> _change(BuildContext context, bool value) async {
+    final s = S.of(context);
+    if ((value || lan.paired.isNotEmpty) &&
+        !await _confirm(
+          context,
+          s.lanPublic,
+          value ? s.lanPublicWarning : s.lanPublicOff,
+          value ? s.turnOn : s.turnOff,
+          danger: value,
+        )) {
+      return;
+    }
+    lan.setAllowPublic(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    return ORListRow(
+      icon: icon,
+      plainIcon: icon != null,
+      title: s.lanPublic,
+      subtitle: s.lanPublicHint,
+      trailing: ORSwitch(
+        value: lan.allowPublic,
+        onChanged: lan.ready
+            ? (value) => unawaited(_change(context, value))
+            : null,
+      ),
+    );
+  }
+}
+
 class LanBadge extends StatelessWidget {
-  const LanBadge({super.key});
+  const LanBadge(this.label, {super.key});
+  final String label;
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
@@ -182,7 +223,7 @@ class LanBadge extends StatelessWidget {
       borderRadius: BorderRadius.circular(5),
     ),
     child: Text(
-      S.of(context).lanOnly,
+      label,
       style: context.or.text.caption.copyWith(
         fontSize: 11,
         color: context.or.colors.textSecondary,
@@ -296,6 +337,7 @@ class _LanList extends StatelessWidget {
   Widget build(BuildContext context) {
     final g = AppScope.of(context);
     final s = S.of(context), lan = g.lan, peers = g.nearby;
+    final recent = g.recentLan;
     final searching = lan.searching;
     final failed = lan.failed || lan.discoverFailed || lan.identityUnavailable;
     final info = lan.identityUnavailable
@@ -310,10 +352,74 @@ class _LanList extends StatelessWidget {
         ? s.lanEmpty
         : s.lanSearching;
     final text = context.or.text;
-    final showCode = lan.ready && lan.visible && lan.addresses.isNotEmpty;
-    final canPair = lan.ready && lan.pairing == null;
+    final showCode =
+        lan.ready &&
+        lan.visible &&
+        (lan.addresses.isNotEmpty || lan.publicAddresses.isNotEmpty);
+    final connecting = lan.connecting, addressFailure = lan.addressFailure;
+    final canPair = lan.ready && lan.pairing == null && connecting.isEmpty;
     final mobile = context.or.metrics.isMobileLayout || canScanQr;
     final rows = <Widget>[
+      if (connecting.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: ORSpace.lg,
+            vertical: ORSpace.sm,
+          ),
+          child: Row(
+            children: [
+              const ORLoading(size: 18),
+              const SizedBox(width: ORSpace.md),
+              Expanded(
+                child: Text(s.lanConnecting(connecting), style: text.body),
+              ),
+              ORButton(
+                label: s.cancel,
+                size: ORButtonSize.small,
+                variant: ORButtonVariant.ghost,
+                onPressed: lan.cancelAddress,
+              ),
+            ],
+          ),
+        )
+      else if (addressFailure != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: ORSpace.lg,
+            vertical: ORSpace.sm,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.lanConnectFailed(addressFailure.addresses),
+                      style: text.body,
+                    ),
+                    Text(
+                      s.lanFailureFor(addressFailure.reason),
+                      style: text.label,
+                    ),
+                  ],
+                ),
+              ),
+              ORButton(
+                label: s.retry,
+                size: ORButtonSize.small,
+                variant: ORButtonVariant.ghost,
+                onPressed: canPair
+                    ? () {
+                        if (!lan.retryAddress()) {
+                          showOUToast(context, s.lanPublicNeedsCode);
+                        }
+                      }
+                    : null,
+              ),
+            ],
+          ),
+        ),
       for (final p in peers)
         ORDeviceRow(
           name: p.name,
@@ -327,7 +433,8 @@ class _LanList extends StatelessWidget {
             onPressed: canPair ? () => lan.pair(p) : null,
           ),
         ),
-      if (peers.isEmpty || failed)
+      if (peers.isEmpty && connecting.isEmpty && addressFailure == null ||
+          failed)
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(ORSpace.lg),
@@ -354,11 +461,58 @@ class _LanList extends StatelessWidget {
                   style: text.label,
                   textAlign: TextAlign.center,
                 ),
+                Text(
+                  s.lanOverlayHint,
+                  style: text.label,
+                  textAlign: TextAlign.center,
+                ),
               ],
             ],
           ),
         ),
     ];
+    final recentRows = <Widget>[
+      for (final p in recent)
+        ORDeviceRow(
+          name: p.alias ?? p.name,
+          platform: platformOf(p.platform),
+          presence: ORPresence.offline,
+          subtitle: p.known.first,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ORButton(
+                label: s.lanPairAgain,
+                size: ORButtonSize.small,
+                variant: mobile
+                    ? ORButtonVariant.ghost
+                    : ORButtonVariant.secondary,
+                onPressed: canPair
+                    ? () {
+                        if (!lan.pairAgain(p)) {
+                          showOUToast(context, s.lanPublicNeedsCode);
+                        }
+                      }
+                    : null,
+              ),
+              ORIconButton(
+                icon: AppIcons.close,
+                iconSize: 16,
+                tooltip: s.lanRemoveRecent,
+                onPressed: () => lan.removeRecent(p.id),
+              ),
+            ],
+          ),
+        ),
+    ];
+    List<Widget> group(List<Widget> rows) => mobile
+        ? [
+            for (var i = 0; i < rows.length; i++) ...[
+              if (i > 0) const ORDivider(indent: 52),
+              rows[i],
+            ],
+          ]
+        : [ORListGroup(children: rows)];
     final actions = Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
@@ -411,13 +565,7 @@ class _LanList extends StatelessWidget {
           ],
         ),
         const SizedBox(height: ORSpace.sm),
-        if (mobile) ...[
-          for (var i = 0; i < rows.length; i++) ...[
-            if (i > 0) const ORDivider(indent: 52),
-            rows[i],
-          ],
-        ] else
-          ORListGroup(children: rows),
+        ...group(rows),
         if (peers.isNotEmpty && !failed) ...[
           const SizedBox(height: ORSpace.sm),
           Text(
@@ -425,6 +573,12 @@ class _LanList extends StatelessWidget {
             style: text.label,
             textAlign: mobile ? TextAlign.center : TextAlign.start,
           ),
+        ],
+        if (recentRows.isNotEmpty) ...[
+          const SizedBox(height: ORSpace.lg),
+          Text(s.lanRecent, style: text.bodyStrong),
+          const SizedBox(height: ORSpace.sm),
+          ...group(recentRows),
         ],
         if (canScanQr) ...[
           const SizedBox(height: ORSpace.sm),
@@ -459,6 +613,8 @@ class _LanList extends StatelessWidget {
                 showChevron: true,
                 onTap: canPair ? () => showLanAddress(context, lan) : null,
               ),
+              if (lan.visible || lan.allowPublic)
+                LanPublicRow(lan, icon: Icons.public),
             ],
           ),
         ],
@@ -467,43 +623,140 @@ class _LanList extends StatelessWidget {
   }
 }
 
-Future<void> _showLanCode(BuildContext context, LanDirectory lan) {
+Future<void> _showLanCode(BuildContext context, LanDirectory lan) async {
   final s = S.of(context);
-  var index = 0;
-  return _untilPaired(
+  lan.showCode(true);
+  await _untilPaired(
     context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, update) {
-        final ips = lan.addresses;
-        final visible = lan.ready && lan.visible && ips.isNotEmpty;
+    builder: (ctx) => Builder(
+      builder: (ctx) {
+        final ips = lan.addresses, invite = lan.invite;
+        final visible =
+            lan.ready && lan.visible && invite.addresses.isNotEmpty;
         return ORDialog(
           title: s.lanPairOptions,
           closeTooltip: s.close,
           width: 420,
           child: !visible
-              ? Text(s.lanNoAddress, style: ctx.or.text.label)
+              ? Text(
+                  lan.publicAddresses.isNotEmpty && !lan.allowPublic
+                      ? s.lanPublicAvailable
+                      : s.lanNoAddress,
+                  style: ctx.or.text.label,
+                )
               : Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     ORQrPlaceholder(
-                      size: 176,
-                      data: lanPairingQr(ips[index % ips.length]),
+                      // A ticket makes the pattern denser.
+                      size: invite.open ? 208 : 176,
+                      data: invite.link,
                       expired: false,
                       expiredLabel: s.refresh,
                     ),
-                    TextButton(
-                      onPressed: ips.length > 1
-                          ? () => update(() => index = (index + 1) % ips.length)
-                          : null,
-                      child: Text(ips[index % ips.length]),
-                    ),
-                    Text(s.lanShowCodeHint, style: ctx.or.text.label),
+                    const SizedBox(height: ORSpace.md),
+                    for (final ip in ips.take(maxQrPairingAddresses))
+                      _PairingAddress(ip, key: ValueKey(ip)),
+                    const SizedBox(height: ORSpace.sm),
+                    if (!invite.open)
+                      Text(s.lanShowCodeHint, style: ctx.or.text.label)
+                    else ...[
+                      _CopyLink(invite.link),
+                      Text(
+                        s.lanPublicCode,
+                        style: ctx.or.text.label,
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
                   ],
                 ),
         );
       },
     ),
-  );
+  ).whenComplete(() => lan.showCode(false));
+}
+
+/// Shows for two seconds that [text] went to the clipboard.
+mixin _CopyState<T extends StatefulWidget> on State<T> {
+  Timer? _copied;
+  String get text;
+
+  @override
+  void dispose() {
+    _copied?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    _copied?.cancel();
+    setState(() {
+      _copied = Timer(
+        const Duration(seconds: 2),
+        () => setState(() => _copied = null),
+      );
+    });
+  }
+}
+
+class _CopyLink extends StatefulWidget {
+  const _CopyLink(this.link);
+  final String link;
+
+  @override
+  State<_CopyLink> createState() => _CopyLinkState();
+}
+
+class _CopyLinkState extends State<_CopyLink> with _CopyState {
+  @override
+  String get text => widget.link;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    return ORButton(
+      label: _copied == null ? s.lanCopyLink : s.copied,
+      icon: _copied == null ? ORIcons.copy : AppIcons.check,
+      variant: ORButtonVariant.ghost,
+      onPressed: () => unawaited(_copy()),
+    );
+  }
+}
+
+class _PairingAddress extends StatefulWidget {
+  const _PairingAddress(this.address, {super.key});
+  final String address;
+
+  @override
+  State<_PairingAddress> createState() => _PairingAddressState();
+}
+
+class _PairingAddressState extends State<_PairingAddress> with _CopyState {
+  @override
+  String get text => widget.address;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Flexible(
+          child: SelectableText(
+            widget.address,
+            style: context.or.text.bodyStrong,
+          ),
+        ),
+        ORIconButton(
+          icon: _copied == null ? ORIcons.copy : AppIcons.check,
+          iconSize: 16,
+          tooltip: _copied == null ? s.copyAddress : s.copied,
+          onPressed: () => unawaited(_copy()),
+        ),
+      ],
+    );
+  }
 }
 
 Future<void> showLanAddress(BuildContext context, LanDirectory lan) {
@@ -520,7 +773,12 @@ Future<void> showLanAddress(BuildContext context, LanDirectory lan) {
               () => error = lan.pairing != null ? s.lanPairing : s.lanFailure,
             );
           } else if (!lan.addAddress(address)) {
-            update(() => error = s.lanInvalidAddress);
+            final public = isPublicPairingAddress(
+              address.trim().split(':').first,
+            );
+            update(
+              () => error = public ? s.lanPublicNeedsCode : s.lanInvalidAddress,
+            );
           } else {
             Navigator.pop(ctx);
           }

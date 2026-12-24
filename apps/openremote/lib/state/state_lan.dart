@@ -15,11 +15,25 @@ extension LanState on AppState {
       loggedIn && _remoteDevices.any((d) => d.id == id);
   bool lanOnly(String id) =>
       lan.paired.containsKey(id) && !hasAccountDevice(id);
-  bool showLanBadge(String id) => loggedIn && lanOnly(id);
+
+  /// Marks a device next to its name. Signed out, every device is on the LAN.
+  String? lanMark(S s, String id) => !loggedIn
+      ? null
+      : lanOnly(id)
+      ? s.lanOnly
+      : useLan(id)
+      ? s.lanUsable
+      : null;
   List<LanPeer> get nearby => [
     for (final p in lan.seen.values)
       if (p.desktop && !lan.paired.containsKey(p.id) && !hasAccountDevice(p.id))
         p,
+  ];
+
+  /// A computer appears once: paired, nearby or here.
+  List<LanPeer> get recentLan => [
+    for (final p in lan.recent)
+      if (!lan.paired.containsKey(p.id) && !lan.seen.containsKey(p.id)) p,
   ];
 
   /// Account metadata stays authoritative while its directory is reachable.

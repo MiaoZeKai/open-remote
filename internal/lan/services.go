@@ -89,7 +89,7 @@ func (n *node) call(cmd command) event {
 	n.mu.Lock()
 	address := n.address[p.ID]
 	n.mu.Unlock()
-	_ = n.dial(address, func(c *wire) error {
+	_ = n.dial(address, true, func(c *wire) error {
 		if c.pin != p.Pin || !n.track(c, p.ID) {
 			return errDenied
 		}

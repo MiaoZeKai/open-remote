@@ -40,6 +40,10 @@ const (
 	// The server answered the WebSocket upgrade with an HTTP error.
 	ErrServerFull        = "server_full"
 	ErrServerUnavailable = "server_unavailable"
+	// Why a paired device on the local network could not be controlled.
+	ErrLANUnreachable = "lan_unreachable"
+	ErrLANNoAnswer    = "lan_no_answer"
+	ErrDeclined       = "declined"
 
 	// Why a session ended, carried by the "end" message.
 	ErrHostClosed       = "host_closed"
