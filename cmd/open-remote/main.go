@@ -235,7 +235,7 @@ func serve(ctx context.Context, args []string) error {
 	turnTCP := flags.String("turn-tcp-url", "", "optional TCP TURN URL: turn:host:port?transport=tcp")
 	statsURL := flags.String("relay-stats-url", "", "loopback relay /stats URL")
 	relayOnly := flags.Bool("relay-only", false, "require TURN for both peers")
-	noRelay := flags.Bool("disable-relay", false, "never offer TURN: peers connect directly or not at all, overriding -turn-url")
+	noRelay := flags.Bool("disable-relay", false, "no TURN by default: peers connect directly or fail; accounts in the /admin relay list may still use TURN")
 	relayKbps := flags.Int("relay-video-kbps", 0, "optional administrator safety limit for TURN video (kbps, 0 disables this override)")
 	maxSession := flags.Duration("max-session", 4*time.Hour, "maximum connected session time (up to 24h)")
 	flags.Parse(args)
@@ -300,8 +300,9 @@ func serve(ctx context.Context, args []string) error {
 		return fmt.Errorf("relay-only requires TURN")
 	}
 	if *noRelay {
-		turnURLs = nil
-		log.Print("relay disabled: sessions connect directly or fail")
+		// Keep TURN in IssueICE so the /admin black/white list can still force
+		// relay for selected accounts; every other session has TURN stripped.
+		log.Print("relay disabled by default: only accounts in the /admin relay list may use TURN")
 	}
 	if *stun != "" {
 		if err := signal.ValidateICEURL(*stun, "stun"); err != nil {

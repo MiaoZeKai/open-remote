@@ -743,7 +743,6 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 		viewer.send(ctx, Message{Kind: "error", Error: "被控端拒绝连接或确认超时"})
 		return
 	}
-	b.logger().Info("session_approved", "ev", "session_approved", "sessionKind", sessionKind(request), "mode", approval.Mode, "waitMs", time.Since(requested).Milliseconds())
 	if request.valid != nil && !request.valid() {
 		viewer.send(ctx, Message{Kind: "error", Error: "账号登录已失效"})
 		return
@@ -753,12 +752,48 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 		expires := time.Now().Add(b.config.MaxSession + 10*time.Minute)
 		hostICE, viewerICE = b.config.IssueICE(expires), b.config.IssueICE(expires)
 	}
-	if request.relayOnly && (!sigproto.HasTURN(hostICE) || !sigproto.HasTURN(viewerICE)) {
+	// The admin-managed black/white list decides whether relay is allowed and
+	// overrides the server-wide allow/deny switches while its mode is set. It
+	// does NOT force relay: listed accounts in whitelist mode (and unlisted
+	// accounts in blacklist mode) may still connect peer-to-peer. Only an
+	// explicit viewer relay-only request forces relay on an allowed account.
+	// With the list off the existing behavior applies: relay-only /
+	// disable-relay.
+	relayList := b.relayListOverride(request)
+	relayDenied := false
+	relayForced := b.config.RelayOnly || request.relayOnly
+	if relayList != "" {
+		relayDenied = relayList == relayPolicyOff
+		relayForced = request.relayOnly
+		if request.relayOnly && relayDenied {
+			_ = viewer.send(ctx, Message{Kind: "error", Error: "当前账号不允许使用中继"})
+			_ = host.send(ctx, Message{Kind: "error", Error: "当前账号不允许使用中继"})
+			return
+		}
+		if relayDenied {
+			hostICE, viewerICE = withoutTURN(hostICE), withoutTURN(viewerICE)
+		}
+	} else {
+		if b.config.RelayDisabled {
+			relayDenied = true
+			hostICE, viewerICE = withoutTURN(hostICE), withoutTURN(viewerICE)
+		}
+		if request.relayOnly && (!sigproto.HasTURN(hostICE) || !sigproto.HasTURN(viewerICE)) {
+			_ = viewer.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转"})
+			_ = host.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转"})
+			return
+		}
+	}
+	if relayDenied {
+		relayForced = false
+	}
+	if relayForced && (!sigproto.HasTURN(hostICE) || !sigproto.HasTURN(viewerICE)) {
 		_ = viewer.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转"})
 		_ = host.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转"})
 		return
 	}
-	approved := Message{Kind: "accepted", ICERestart: request.restart && approval.ICERestart && (approval.Mode == ModeControl || approval.Mode == ModeView), Mode: approval.Mode, Profile: request.profile, RelayOnly: b.config.RelayOnly || request.relayOnly, Audio: approval.Audio, Clipboard: approval.Clipboard, Files: approval.Files}
+	b.logger().Info("session_approved", "ev", "session_approved", "sessionKind", sessionKind(request), "mode", approval.Mode, "relayList", relayList, "relayOnly", relayForced, "waitMs", time.Since(requested).Milliseconds())
+	approved := Message{Kind: "accepted", ICERestart: request.restart && approval.ICERestart && (approval.Mode == ModeControl || approval.Mode == ModeView), Mode: approval.Mode, Profile: request.profile, RelayOnly: relayForced, Audio: approval.Audio, Clipboard: approval.Clipboard, Files: approval.Files}
 	approved.Trickle = request.trickle && approval.Trickle && request.account && !request.assist && approved.ICERestart
 	request.handoff = request.handoff && approval.Handoff
 	ticket, attach, unregister := b.enableHandoff(request, approved)
@@ -834,7 +869,7 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 	// Without a relay an unreachable pair fails after about 11 seconds. Name the
 	// reason before the viewer gives up: released viewers cannot tell it.
 	var unreachable <-chan time.Time
-	if b.config.RelayDisabled && b.hostReportsPath(request) {
+	if relayDenied && b.hostReportsPath(request) {
 		timer := time.NewTimer(directTimeout)
 		defer timer.Stop()
 		unreachable = timer.C
@@ -991,6 +1026,26 @@ func ping(ctx context.Context, p *peer) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return p.ws.Ping(ctx)
+}
+
+// withoutTURN keeps only non-TURN URLs from an ICE server list.
+func withoutTURN(servers []ICEServer) []ICEServer {
+	out := make([]ICEServer, 0, len(servers))
+	for _, server := range servers {
+		urls := make([]string, 0, len(server.URLs))
+		for _, raw := range server.URLs {
+			lower := strings.ToLower(raw)
+			if strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:") {
+				continue
+			}
+			urls = append(urls, raw)
+		}
+		if len(urls) == 0 {
+			continue
+		}
+		out = append(out, ICEServer{URLs: urls})
+	}
+	return out
 }
 
 func ValidateICEURL(raw, scheme string) error {

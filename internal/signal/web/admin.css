@@ -169,3 +169,11 @@ td .ip { font-variant-numeric: tabular-nums; padding: 0; }
   #sessions td:nth-child(11) { min-width: 100px; }
 }
 small a { color: inherit; overflow-wrap: anywhere; }
+
+.relay-modes { display: flex; flex-direction: column; gap: 8px; margin: 12px 0 16px; }
+.relay-modes label { display: flex; align-items: center; gap: 8px; }
+.relay-modes input[type="radio"] { width: auto; }
+.relay-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.relay-columns h3 { font-size: 14px; color: var(--text2); margin: 0 0 8px; }
+#relay-search { width: 100%; margin-bottom: 8px; }
+@media (max-width: 900px) { .relay-columns { grid-template-columns: 1fr; } }

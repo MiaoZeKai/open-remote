@@ -39,7 +39,7 @@ var auditTypes = []string{
 	"session_start", "session_end", "device_bind", "device_remove",
 	"admin_disable", "admin_enable", "admin_unlock", "admin_logout", "admin_reset_2fa",
 	"admin_kick_device", "admin_remove_device", "admin_end_session",
-	"admin_push_notification", "admin_delete_notification", "admin_wallpaper_upload",
+	"admin_push_notification", "admin_delete_notification", "admin_wallpaper_upload", "admin_relay_list",
 }
 
 func (s *AccountStore) auditPath() string { return filepath.Join(s.directory, "events.jsonl") }

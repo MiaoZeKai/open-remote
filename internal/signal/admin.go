@@ -7,7 +7,9 @@ package signal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -134,6 +136,8 @@ func (b *broker) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /admin/api/config/wallpaper-upload", b.adminHandler(b.adminWallpaperUpload))
 	mux.HandleFunc("GET /admin/api/accounts", b.adminHandler(b.adminAccounts))
 	mux.HandleFunc("POST /admin/api/accounts/{email}/{action}", b.adminHandler(b.adminAccountAction))
+	mux.HandleFunc("GET /admin/api/relay-list", b.adminHandler(b.adminRelayListGet))
+	mux.HandleFunc("PUT /admin/api/relay-list", b.adminHandler(b.adminRelayListSet))
 	mux.HandleFunc("GET /admin/api/devices", b.adminHandler(b.adminDevices))
 	mux.HandleFunc("POST /admin/api/devices/{email}/{id}/kick", b.adminHandler(b.adminKickDevice))
 	mux.HandleFunc("DELETE /admin/api/devices/{email}/{id}", b.adminHandler(b.adminRemoveDevice))
@@ -314,6 +318,47 @@ func (b *broker) adminAccounts(w http.ResponseWriter, _ *http.Request, _ identit
 		list = append(list, account)
 	}
 	writeJSON(w, 200, list)
+}
+
+// adminRelayListGet returns the partial relay list for the /admin relay tab.
+func (b *broker) adminRelayListGet(w http.ResponseWriter, _ *http.Request, _ identity) {
+	store := b.config.Accounts
+	if store == nil {
+		accountError(w, 400, "未启用账号目录")
+		return
+	}
+	rl, err := store.RelayList()
+	if err != nil {
+		accountError(w, 503, "无法读取中继名单")
+		return
+	}
+	writeJSON(w, 200, rl)
+}
+
+// adminRelayListSet replaces the partial relay list. Changes apply to new
+// sessions.
+func (b *broker) adminRelayListSet(w http.ResponseWriter, r *http.Request, admin identity) {
+	store := b.config.Accounts
+	if store == nil {
+		accountError(w, 400, "未启用账号目录")
+		return
+	}
+	var body RelayList
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		accountError(w, 400, "请求无效")
+		return
+	}
+	if err := store.SetRelayList(body); err != nil {
+		accountError(w, 400, err.Error())
+		return
+	}
+	rl, err := store.RelayList()
+	if err != nil {
+		accountError(w, 503, "保存失败")
+		return
+	}
+	store.audit(AuditEvent{Type: "admin_relay_list", Actor: admin.User, IP: b.clientIP(r), Detail: fmt.Sprintf("mode=%s accounts=%d", rl.Mode, len(rl.Users))})
+	writeJSON(w, 200, rl)
 }
 
 // stopUserLocked closes every live connection and watcher of the account.
