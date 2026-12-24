@@ -7,7 +7,9 @@
 // Reads newline-delimited JSON commands on stdin (agent.Event format) and
 // writes length-prefixed hostio.Frame records on stdout.
 #include "linux_audio.h"
+#include "linux_desktop.h"
 #include "linux_ffmpeg.h"
+#include "linux_gamepad.h"
 #include "linux_json.h"
 #include "linux_x11_capture.h"
 #include "linux_x11_clipboard.h"
@@ -217,6 +219,7 @@ class WorkerSession {
     } else if (kind == "session-set") {
       writer_.WriteJson(BuildSessionState(json::Str(ev, "id")));
     } else if (kind == "cursor-stream-start") {
+      if (wayland_) return;  // Portal capture owns the cursor; no X11 overlay.
       cursor_overlay_.store(true, std::memory_order_release);
       MonitorInfo mon;
       {
@@ -231,8 +234,8 @@ class WorkerSession {
       if (const auto* in = json::Map(ev, "input")) {
         if (json::Str(*in, "kind") == "cursor") {
           remote_cursor_.store(json::Flag(*in, "down"), std::memory_order_release);
-        } else {
-          input_.Handle(*in);
+        } else if (input_) {
+          input_->Handle(*in);
         }
       }
     } else if (kind == "clipboard") {
@@ -265,10 +268,26 @@ class WorkerSession {
           {"kind", "microphone-error"},
           {"error", "linux-microphone-unsupported"}});
     } else if (kind == "route-release") {
-      input_.ReleaseAll();
+      if (input_) input_->ReleaseAll();
       const std::string id = json::Str(ev, "id");
       if (!id.empty()) {
         writer_.WriteJson(JsonObject{{"kind", "route-released"}, {"id", id}});
+      }
+    } else if (kind == "gamepad-connect") {
+      HandleGamepadConnect(ev);
+    } else if (kind == "gamepad-state") {
+      // The Go agent forwards the phone's gamepad state as
+      //   {"kind":"gamepad-state","epoch":N,"gamepad":{...}}
+      // while the standalone worker protocol/tests use "state". Accept both.
+      const auto* state = json::Map(ev, "state");
+      if (!state) state = json::Map(ev, "gamepad");
+      const int epoch = json::Int(ev, "epoch", 0);
+      if (gamepad_ && gamepad_->Ready() && epoch == static_cast<int>(gamepad_epoch_)) {
+        if (state) gamepad_->Apply(*state);
+      }
+    } else if (kind == "gamepad-disconnect") {
+      if (gamepad_ && json::Int(ev, "epoch", 0) == static_cast<int>(gamepad_epoch_)) {
+        CloseGamepad();
       }
     } else if (kind == "end-session") {
       StopAll();
@@ -280,14 +299,51 @@ class WorkerSession {
     if (capture_thread_.joinable()) capture_thread_.join();
     audio_.Stop();
     cursor_.Stop();
-    input_.Stop();
+    if (input_) input_->Stop();
     clipboard_.Stop();
     clipboard_allowed_ = false;
+    CloseGamepad();
   }
 
  private:
+  void CloseGamepad() {
+    if (gamepad_) {
+      gamepad_->Close();
+      gamepad_.reset();
+    }
+    gamepad_epoch_ = 0;
+  }
+
+  // Linux virtual gamepad via uinput. The Go agent forwards gamepad messages to
+  // the worker; portal RemoteDesktop/EIS cannot inject gamepads.
+  void HandleGamepadConnect(const JsonObject& ev) {
+    CloseGamepad();
+    const int epoch = json::Int(ev, "epoch", 0);
+    const std::string pad_type = json::Str(ev, "padType", "xbox");
+    auto pad = std::make_unique<UinputGamepad>(
+        [this, epoch](uint8_t low, uint8_t high) {
+          writer_.WriteJson(JsonObject{{"kind", "gamepad-rumble"},
+                                       {"epoch", epoch},
+                                       {"low", static_cast<int>(low)},
+                                       {"high", static_cast<int>(high)}});
+        });
+    std::string error;
+    if (!pad->Open(pad_type, &error)) {
+      std::fprintf(stderr, "openremote gamepad: %s\n", error.c_str());
+      writer_.WriteJson(JsonObject{{"kind", "gamepad-error"},
+                                   {"epoch", epoch},
+                                   {"error", "gamepad-failed"}});
+      return;
+    }
+    gamepad_ = std::move(pad);
+    gamepad_epoch_ = static_cast<uint32_t>(std::max(0, epoch));
+    writer_.WriteJson(JsonObject{{"kind", "gamepad-ready"}, {"epoch", epoch}});
+  }
+
   void HandlePrepareVideo(const JsonObject& ev) {
     StopCaptureThread();
+    if (input_) input_->Stop();
+    prepared_control_ = false;
 
     const std::string id = json::Str(ev, "id");
     const std::string codec = json::Str(ev, "codec", "h264");
@@ -304,13 +360,13 @@ class WorkerSession {
       return;
     }
 
-    auto cap = std::make_unique<X11Capture>();
-    if (!cap->Open()) {
+    auto cap = CreateCapture();
+    if (!cap || !cap->Open()) {
       writer_.WriteJson(JsonObject{
           {"kind", "video-prepare-failed"},
           {"id", id},
           {"codec", codec},
-          {"error", "Cannot connect to X11 display"}});
+          {"error", wayland_ ? "Wayland portal RemoteDesktop/ScreenCast unavailable" : "Cannot connect to X11 display"}});
       return;
     }
     const auto monitors = cap->Monitors();
@@ -339,6 +395,18 @@ class WorkerSession {
       hevc_ = hevc;
     }
 
+    // For portal hosts, validate keyboard/pointer input before announcing
+    // success; input stays disabled until the connection is approved.
+    if (wayland_ && mode_ == "control") {
+      if (!input_ || !input_->Start()) {
+        writer_.WriteJson(JsonObject{
+            {"kind", "video-prepare-failed"}, {"id", id}, {"codec", codec},
+            {"error", "Cannot initialize portal RemoteDesktop input (keyboard/pointer)"}});
+        return;
+      }
+      prepared_control_ = true;
+    }
+
     writer_.WriteJson(JsonObject{{"kind", "video-prepared"}, {"id", id}, {"codec", codec}});
 
     running_.store(true, std::memory_order_release);
@@ -350,6 +418,7 @@ class WorkerSession {
   }
 
   void HandleConnected(const JsonObject& ev) {
+    const bool prepared_control = prepared_control_;
     mode_ = json::Str(ev, "mode", mode_);
     const int bps = json::Int(ev, "bitrate", bitrate_);
     if (bps >= 300000 && bps <= 50000000 && bps != bitrate_) {
@@ -371,12 +440,13 @@ class WorkerSession {
       cap_name = capture_name_;
     }
 
-    if (mode_ == "control") {
-      input_.Start();
-      input_.SetMonitor(active);
-      input_.SetEnabled(true);
+    if (mode_ == "control" && input_ && (wayland_ ? prepared_control : input_->Start())) {
+      input_->SetMonitor(active);
+      input_->SetEnabled(true);
+    } else if (input_) {
+      input_->Stop();
     }
-    if (json::Flag(ev, "clipboard")) {
+    if (!wayland_ && json::Flag(ev, "clipboard")) {
       clipboard_allowed_ = clipboard_.Start();
     }
     if (json::Flag(ev, "audio")) {
@@ -410,7 +480,7 @@ class WorkerSession {
     if (capture_thread_.joinable()) capture_thread_.join();
   }
 
-  void CaptureLoop(std::unique_ptr<X11Capture> cap, std::unique_ptr<LinuxFfmpegEncoder> enc) {
+  void CaptureLoop(std::unique_ptr<DesktopCapture> cap, std::unique_ptr<LinuxFfmpegEncoder> enc) {
     using clock = std::chrono::steady_clock;
     CapturedFrame frame;
     const auto started_at = clock::now();
@@ -553,8 +623,8 @@ class WorkerSession {
               out_h_ = oh;
               encoder_name_ = enc->display_name();
             }
-            input_.SetMonitor(mon);
-            cursor_.SetMonitor(mon);
+            if (input_) input_->SetMonitor(mon);
+            if (!wayland_) cursor_.SetMonitor(mon);
             need_keyframe_.store(true, std::memory_order_release);
             pending_damage = true;
             writer_.WriteJson(JsonObject{
@@ -587,7 +657,7 @@ class WorkerSession {
         wait_ms = std::clamp(wait_ms, 1, 50);
       }
       bool layout_changed = false;
-      const bool damaged = cap->WaitForDamage(wait_ms, &layout_changed);
+      const bool damaged = cap->WaitForDamage(wait_ms, &layout_changed, false, false);
       if (damaged) pending_damage = true;
 
       if (layout_changed) {
@@ -608,8 +678,8 @@ class WorkerSession {
             encoder_name_ = enc->display_name();
           }
         }
-        input_.SetMonitor(mon);
-        cursor_.SetMonitor(mon);
+        if (input_) input_->SetMonitor(mon);
+        if (!wayland_) cursor_.SetMonitor(mon);
         writer_.WriteJson(BuildDisplayListJson(monitors, mon.id));
         need_keyframe_.store(true, std::memory_order_release);
         pending_damage = true;
@@ -668,7 +738,7 @@ class WorkerSession {
       const int64_t pts = std::chrono::duration_cast<std::chrono::microseconds>(now - started_at).count() * 9 / 100;
       const auto enc_start = clock::now();
       const bool encoded = enc->EncodeBGRA(
-          frame.bgra.data(), frame.stride, pts, force_idr,
+          frame.pixels(), frame.stride, pts, force_idr,
           [this](const uint8_t* data, size_t size, bool) {
             writer_.WriteFrame(kFrameVideo, data, size);
           });
@@ -696,7 +766,11 @@ class WorkerSession {
   }
 
   FrameWriter& writer_;
-  X11Input input_;
+  const bool wayland_ = IsWaylandSession();
+  std::unique_ptr<DesktopInput> input_ = CreateInput();
+  std::unique_ptr<UinputGamepad> gamepad_;
+  uint32_t gamepad_epoch_ = 0;
+  bool prepared_control_ = false;
   X11Cursor cursor_;
   X11Clipboard clipboard_;
   LinuxAudioCapture audio_;
@@ -732,13 +806,14 @@ class WorkerSession {
   std::thread capture_thread_;
 };
 
-int RunProbe() {
+int RunProbe(bool display_only) {
+  auto cap = CreateCapture();
+  const bool ok = cap && cap->Probe();
+  if (display_only) return ok ? 0 : 1;
   const auto enc = LinuxFfmpegEncoder::Probe();
-  X11Capture cap;
-  const bool x11_ok = cap.Open();
   JsonArray displays;
-  if (x11_ok) {
-    for (const auto& m : cap.Monitors()) {
+  if (ok) {
+    for (const auto& m : cap->Monitors()) {
       displays.push_back(JsonObject{
           {"id", m.id},
           {"name", m.name},
@@ -753,8 +828,9 @@ int RunProbe() {
   for (const auto& c : enc.codecs) codecs.push_back(c);
 
   JsonObject report{
-      {"x11", x11_ok},
-      {"capture", x11_ok ? cap.capture_name() : ""},
+      {"x11", ok && !IsWaylandSession()},
+      {"wayland", ok && IsWaylandSession()},
+      {"capture", ok ? cap->capture_name() : ""},
       {"ffmpegLoaded", enc.ffmpeg_loaded},
       {"ffmpegDir", enc.ffmpeg_dir},
       {"h264Vaapi", enc.h264_vaapi},
@@ -770,7 +846,29 @@ int RunProbe() {
       {"hostEnv", BuildHostEnv()},
   };
   std::printf("%s\n", json::Stringify(JsonValue(std::move(report))).c_str());
-  return (x11_ok && !enc.codecs.empty()) ? 0 : 1;
+  return (ok && !enc.codecs.empty()) ? 0 : 1;
+}
+
+// GUI hosts pre-authorize the portal when the host starts, so the compositor's
+// RemoteDesktop consent dialog appears when hosting is enabled instead of
+// during the first phone connection.
+void WarmPortal() {
+  const char* warm = std::getenv("OPENREMOTE_PORTAL_WARM");
+  if (!warm || !*warm) return;
+  auto cap = CreateCapture();
+  if (!cap || cap->capture_name() != "portal") return;
+  if (!cap->Probe()) {
+    std::fprintf(stderr, "openremote portal: prewarm probe failed\n");
+    return;
+  }
+  if (!cap->Open()) {
+    std::fprintf(stderr, "openremote portal: prewarm open failed\n");
+    return;
+  }
+  auto input = CreateInput();
+  if (input && !input->Start()) {
+    std::fprintf(stderr, "openremote portal: prewarm input failed\n");
+  }
 }
 
 }  // namespace
@@ -781,11 +879,15 @@ int main(int argc, char** argv) {
   XInitThreads();
 
   if (argc > 1 && std::strcmp(argv[1], "--probe") == 0) {
-    return openremote_linux::RunProbe();
+    return openremote_linux::RunProbe(false);
+  }
+  if (argc > 1 && std::strcmp(argv[1], "--probe-display") == 0) {
+    return openremote_linux::RunProbe(true);
   }
 
   openremote_linux::FrameWriter writer(STDOUT_FILENO);
   openremote_linux::WorkerSession session(writer);
+  openremote_linux::WarmPortal();
 
   std::string line;
   while (std::getline(std::cin, line)) {

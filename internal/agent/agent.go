@@ -636,24 +636,51 @@ func (w *hostWorker) runRequest(parent context.Context, request sigproto.Message
 	})
 
 	var approval hostio.Approval
-	select {
-	case frame := <-frames:
-		if frame.Kind != hostio.Command || json.Unmarshal(frame.Data, &approval) != nil {
-			return fmt.Errorf("无法读取本机确认")
+	deadline := time.NewTimer(45 * time.Second)
+	defer deadline.Stop()
+readApproval:
+	for {
+		select {
+		case frame := <-frames:
+			if frame.Kind != hostio.Command {
+				// A resident worker can still have trailing media frames from
+				// the previous session queued when the next request starts
+				// waiting for local approval. Skip them instead of treating a
+				// video/audio frame as the approval and failing the request.
+				continue
+			}
+			var candidate hostio.Approval
+			if json.Unmarshal(frame.Data, &candidate) != nil {
+				continue
+			}
+			if candidate.Mode == "" {
+				// host-clean, end-session and worker status commands are not
+				// approvals; keep looking for the UI's mode=control/view/deny.
+				continue
+			}
+			approval = candidate
+			break readApproval
+		case <-localFailure:
+			return nil
+		case <-messages:
+			return fmt.Errorf("连接请求已离开")
+		case <-signalFailure:
+			return fmt.Errorf("连接请求已离开")
+		case <-ctx.Done():
+			return nil
+		case <-deadline.C:
+			return fmt.Errorf("本机确认超时")
 		}
-	case <-localFailure:
-		return nil
-	case <-messages:
-		return fmt.Errorf("连接请求已离开")
-	case <-signalFailure:
-		return fmt.Errorf("连接请求已离开")
-	case <-ctx.Done():
-		return nil
-	case <-time.After(45 * time.Second):
-		return fmt.Errorf("本机确认超时")
 	}
 	if display && approval.Mode != "deny" {
 		approval = hostio.Approval{Mode: sigproto.ModeDisplay}
+	}
+	if approval.Mode == sigproto.ModeView {
+		// The signaling server rejects a view-only approval that carries
+		// clipboard access (only control may grant clipboard), while the host
+		// UI sends clipboard:true for every grant. Strip it for view mode.
+		approval.Clipboard = false
+		approval.ClipboardV2 = false
 	}
 	if approval.MultiScreen != nil {
 		config.MultiScreen = config.MultiScreen && *approval.MultiScreen
