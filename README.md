@@ -23,9 +23,10 @@
   <a href="#getting-started">Getting started</a> ·
   <a href="#self-hosting">Self-hosting</a> ·
   <a href="#building-from-source">Building</a> ·
-  <a href="#contributing">Contributing</a> ·
-  <a href="#contact">Contact</a>
+  <a href="#contributing">Contributing</a>
 </p>
+
+<p align="center">QQ group (mainly in Chinese): <strong>1097100424</strong></p>
 
 ![The device page on a computer, with the same devices listed on a phone](assets/screenshots/en/hero.webp)
 
@@ -337,10 +338,6 @@ See the [platform build guide](docs/BUILD.md) for Windows and Linux FFmpeg SDKs,
 Bug reports, feature ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before you start. For larger changes, open an issue first so the approach can be discussed.
 
 You can open an issue from **Help & feedback** in the app menu, or in **Me** on a phone. When reporting a bug, include the app version and operating system of both devices. Remove device IDs, codes and private content from screenshots and logs.
-
-## Contact
-
-QQ group: **1097100424**. Join to ask questions or share ideas. The group chat is mainly in Chinese.
 
 ## License
 
