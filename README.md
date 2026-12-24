@@ -149,7 +149,11 @@ Linux is the newest desktop platform and has had less testing than macOS and Win
 
 ### Install
 
-Download the package for your platform from [Releases](https://github.com/pepedd864/open-remote-releases/releases/latest). If GitHub is slow from mainland China, use the [CNB mirror](https://cnb.cool/openremote-app/open-remote-release/-/releases), available from 0.4.0. In-app updates pick a source that works. On macOS, you can also use Homebrew:
+Download the package for your platform from [Releases](https://github.com/pepedd864/open-remote-releases/releases/latest). In-app updates pick a source that works.
+
+If GitHub is slow from mainland China, download the latest version from our official [CNB mirror](https://cnb.cool/openremote-app/open-remote-release/-/releases): [Windows installer](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-windows-x64-setup.exe) · [macOS DMG](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-macos-arm64.dmg) · [Linux deb](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-linux-x64.deb) · [Android APK](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-android.apk)
+
+On macOS, you can also use Homebrew:
 
 ```sh
 brew tap pepedd864/open-remote https://github.com/pepedd864/open-remote-releases.git
