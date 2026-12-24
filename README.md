@@ -26,7 +26,7 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-![A device page with one-click desktop access, tools and quick launch](assets/screenshots/en/desktop-device.webp)
+![The device page on a computer, with the same devices listed on a phone](assets/screenshots/en/hero.webp)
 
 OpenRemote is an open-source remote desktop for macOS, Windows, Linux, Android, iOS and the web. Two devices on the same network can pair and connect without an account or a server. To reach your computers from elsewhere, host the server yourself.
 

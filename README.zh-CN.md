@@ -26,7 +26,7 @@
   <a href="#参与贡献">参与贡献</a>
 </p>
 
-![设备页，可以一键进入桌面、使用工具和快速启动应用](assets/screenshots/zh/desktop-device.webp)
+![电脑上的设备页，手机上显示同一批设备](assets/screenshots/zh/hero.webp)
 
 OpenRemote 是一款开源远程桌面软件，支持 macOS、Windows、Linux、Android、iOS 和网页。同一网络内的两台设备可以直接配对连接，不需要账号，也不需要服务器。要在外面访问家里或公司的电脑，可以自己部署服务器。
 
