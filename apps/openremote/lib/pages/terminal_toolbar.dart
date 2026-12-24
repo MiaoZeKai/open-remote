@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:openremote_ui/openremote_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../strings.dart';
 import 'terminal_sessions.dart';
 
 const _keys = [
@@ -42,10 +43,10 @@ const _keys = [
   'F12',
 ];
 const _arrows = {
-  '↑': (AppIcons.arrowUp, '向上'),
-  '↓': (AppIcons.arrowDown, '向下'),
-  '←': (AppIcons.back, '向左'),
-  '→': (AppIcons.forward, '向右'),
+  '↑': AppIcons.arrowUp,
+  '↓': AppIcons.arrowDown,
+  '←': AppIcons.back,
+  '→': AppIcons.forward,
 };
 const _preference = 'terminal.shortcutOrder';
 const _enterPreference = 'terminal.composerEnter';
@@ -117,30 +118,45 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('输入设置', style: context.or.text.title),
+              Text(
+                S.of(context).termInputSettings,
+                style: context.or.text.title,
+              ),
               const SizedBox(height: ORSpace.md),
-              Text('编辑时按回车', style: context.or.text.bodyStrong),
+              Text(
+                S.of(context).termReturnKey,
+                style: context.or.text.bodyStrong,
+              ),
               const SizedBox(height: ORSpace.sm),
               ORSegmented<_Enter>(
-                segments: const [
-                  ORSegment(value: _Enter.send, label: '发送'),
-                  ORSegment(value: _Enter.newline, label: '换行'),
-                  ORSegment(value: _Enter.submit, label: '发送并换行'),
+                segments: [
+                  ORSegment(value: _Enter.send, label: S.of(context).termSend),
+                  ORSegment(
+                    value: _Enter.newline,
+                    label: S.of(context).termNewline,
+                  ),
+                  ORSegment(
+                    value: _Enter.submit,
+                    label: S.of(context).termSubmit,
+                  ),
                 ],
                 value: enter,
                 onChanged: (mode) => change(() => enter = mode),
               ),
               const SizedBox(height: ORSpace.sm),
               Text(switch (enter) {
-                _Enter.send => '将文字送入终端，不追加回车。',
-                _Enter.newline => '在草稿中换行，点发送按钮再送入终端。',
-                _Enter.submit => '发送后再向终端按一次回车，可能立即执行命令。',
+                _Enter.send => S.of(context).termSendHint,
+                _Enter.newline => S.of(context).termNewlineHint,
+                _Enter.submit => S.of(context).termSubmitHint,
               }, style: context.or.text.label),
               const SizedBox(height: ORSpace.lg),
-              Text('自定义快捷键', style: context.or.text.bodyStrong),
+              Text(
+                S.of(context).termShortcuts,
+                style: context.or.text.bodyStrong,
+              ),
               const SizedBox(height: ORSpace.sm),
               Text(
-                '按选择顺序排列。点按已选按键可移除，再次选择可移到末尾。',
+                S.of(context).termShortcutsHint,
                 style: context.or.text.label,
               ),
               const SizedBox(height: ORSpace.md),
@@ -154,9 +170,11 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
                   ])
                     ORShortcutKey(
                       key: ValueKey(key),
-                      label: key,
-                      tooltip: _arrows[key]?.$2,
-                      icon: _arrows[key]?.$1,
+                      label: key == '粘贴' ? S.of(context).termPaste : key,
+                      tooltip: _arrows.containsKey(key)
+                          ? S.of(context).termArrow(key)
+                          : null,
+                      icon: _arrows[key],
                       selected: chosen.contains(key),
                       onTap: () => change(() {
                         if (!chosen.remove(key)) chosen.add(key);
@@ -168,7 +186,7 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
               Row(
                 children: [
                   ORButton(
-                    label: '恢复默认',
+                    label: S.of(context).termReset,
                     variant: ORButtonVariant.ghost,
                     onPressed: () => change(
                       () => chosen
@@ -178,7 +196,7 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
                   ),
                   const Spacer(),
                   ORButton(
-                    label: '保存',
+                    label: S.of(context).save,
                     onPressed: chosen.isEmpty
                         ? null
                         : () => Navigator.pop(context, chosen),
@@ -228,15 +246,15 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
       builder: (menu) => Theme(
         data: theme,
         child: ORDialog(
-          title: '快捷短语',
+          title: S.of(context).termPhrases,
           actions: [
             ORButton(
-              label: '输入设置',
+              label: S.of(context).termInputSettings,
               variant: ORButtonVariant.ghost,
               onPressed: () => Navigator.pop(menu, ''),
             ),
           ],
-          closeTooltip: '取消',
+          closeTooltip: S.of(context).cancel,
           child: Wrap(
             spacing: ORSpace.sm,
             runSpacing: ORSpace.sm,
@@ -392,19 +410,19 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
             children: [
               ORShortcutAction(
                 icon: AppIcons.close,
-                tooltip: '取消编辑',
+                tooltip: S.of(context).termCancelEdit,
                 onPressed: () => setState(() => _compose = false),
               ),
               ORShortcutAction(
                 icon: AppIcons.notes,
-                tooltip: '快捷短语',
+                tooltip: S.of(context).termPhrases,
                 onPressed: () => _phrases(context),
               ),
               ValueListenableBuilder<TextEditingValue>(
                 valueListenable: _draft,
                 builder: (context, _, _) => ORShortcutAction(
                   icon: AppIcons.send,
-                  tooltip: '发送文字',
+                  tooltip: S.of(context).termSendText,
                   primary: true,
                   onPressed: _canSend ? () => _send() : null,
                 ),
@@ -426,7 +444,7 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
         child: ORShortcutSurface(
           child: ORShortcutAction(
             icon: AppIcons.chevronUp,
-            tooltip: '展开快捷键',
+            tooltip: S.of(context).termExpandKeys,
             onPressed: () => setState(() => _collapsed = false),
           ),
         ),
@@ -444,14 +462,16 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
           keys: [
             for (final key in _order)
               ORShortcutKey(
-                label: key,
+                label: key == '粘贴' ? S.of(context).termPaste : key,
                 width: _arrows.containsKey(key)
                     ? cell
                     : key == 'Ctrl+C'
                     ? interruptWidth
                     : null,
-                tooltip: _arrows[key]?.$2,
-                icon: _arrows[key]?.$1,
+                tooltip: _arrows.containsKey(key)
+                    ? S.of(context).termArrow(key)
+                    : null,
+                icon: _arrows[key],
                 selected:
                     key == 'Ctrl' && sessions.ctrl ||
                     key == 'Alt' && sessions.alt,
@@ -462,7 +482,7 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
             const SizedBox(width: ORSpace.sm),
             ORShortcutAction(
               icon: AppIcons.sms,
-              tooltip: '编辑输入',
+              tooltip: S.of(context).termCompose,
               size: cell,
               onPressed: _edit,
               onLongPress: () {
@@ -471,17 +491,17 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
               },
             ),
             ORShortcutAction(
-              icon: visible
-                  ? AppIcons.keyboardHide
-                  : AppIcons.keyboardAlt,
-              tooltip: visible ? '隐藏键盘' : '显示键盘',
+              icon: visible ? AppIcons.keyboardHide : AppIcons.keyboardAlt,
+              tooltip: visible
+                  ? S.of(context).termHideKeyboard
+                  : S.of(context).termShowKeyboard,
               size: cell,
               onPressed: () => _keyboard(!visible),
               onLongPress: _customize,
             ),
             ORShortcutAction(
               icon: AppIcons.chevronDown,
-              tooltip: '收起快捷键',
+              tooltip: S.of(context).termCollapseKeys,
               size: cell,
               onPressed: () => setState(() => _collapsed = true),
             ),

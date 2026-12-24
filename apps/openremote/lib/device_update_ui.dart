@@ -241,7 +241,7 @@ class _SessionUpdateGateState extends State<SessionUpdateGate> {
       if (mounted) {
         setState(
           () =>
-              _failure = error.message ?? S.of(context).remoteUpdateUnavailable,
+              _failure = S.of(context).reason(error.message) ?? S.of(context).remoteUpdateUnavailable,
         );
       }
     } finally {

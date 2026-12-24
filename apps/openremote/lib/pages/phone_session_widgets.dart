@@ -19,6 +19,7 @@ class _StatusOverlay extends StatelessWidget {
     this.onCopyDiagnostics,
     this.notice,
     this.reconnecting = false,
+    this.connected = false,
   });
 
   final String deviceName;
@@ -32,6 +33,7 @@ class _StatusOverlay extends StatelessWidget {
   final VoidCallback? onCopyDiagnostics;
   final SessionNotice? notice;
   final bool reconnecting;
+  final bool connected;
 
   @override
   Widget build(BuildContext context) {
@@ -40,16 +42,23 @@ class _StatusOverlay extends StatelessWidget {
     final update = notice;
     final failed = phase == RemotePhase.failed || phase == RemotePhase.ended;
     final busy = update?.busy ?? !failed;
+    final failure = failed
+        ? connectionFailure(
+            s,
+            device: deviceName,
+            connected: connected,
+            ended: phase == RemotePhase.ended,
+            error: error,
+          )
+        : null;
     final title =
         update?.label ??
+        failure?.title ??
         switch (phase) {
-          RemotePhase.switching => s.reconnectingSession,
-          RemotePhase.connecting =>
+          RemotePhase.switching || RemotePhase.connecting =>
             reconnecting ? s.reconnectingSession : s.connectingTo(deviceName),
-          RemotePhase.waiting => '等待 $deviceName 同意…',
-          RemotePhase.failed => connectionMessage(error ?? '连接失败'),
-          RemotePhase.ended => error ?? '远程连接已结束',
-          RemotePhase.streaming => '',
+          RemotePhase.waiting => s.waitingForDevice(deviceName),
+          _ => '',
         };
     return ColoredBox(
       color: Colors.black.withValues(alpha: 0.62),
@@ -76,6 +85,16 @@ class _StatusOverlay extends StatelessWidget {
                   textAlign: TextAlign.center,
                   style: t.bodyStrong.copyWith(color: Colors.white),
                 ),
+                if ((update == null ? failure?.reason : null) case final reason?) ...[
+                  const SizedBox(height: ORSpace.xs),
+                  Text(
+                    reason,
+                    textAlign: TextAlign.center,
+                    style: t.label.copyWith(
+                      color: Colors.white.withValues(alpha: 0.75),
+                    ),
+                  ),
+                ],
               ],
               if (update?.progress case final percent?) ...[
                 const SizedBox(height: ORSpace.md),
@@ -107,11 +126,11 @@ class _StatusOverlay extends StatelessWidget {
                   spacing: ORSpace.md,
                   runSpacing: ORSpace.sm,
                   children: [
-                    _ChipButton(label: '退出', onTap: onExit),
-                    if (detail != null || error != null && connectionMessage(error!) != error)
-                      _ChipButton(label: '详情', onTap: () => showConnectionDetail(context, detail ?? error!)),
-                    _ChipButton(
-                      label: retryLabel ?? '重试',
+                    _ChipButton(label: s.exitSession, onTap: onExit),
+                    if (detail != null || error != null && connectionText(s, error!) != error)
+                      _ChipButton(label: s.connectionDetail, onTap: () => showConnectionDetail(context, detail ?? error!)),
+                    if (!signInExpired(error)) _ChipButton(
+                      label: retryLabel ?? s.retry,
                       primary: true,
                       onTap: onRetry,
                     ),

@@ -64,12 +64,13 @@ class _QrApprovalPageState extends State<QrApprovalPage> {
         setState(() => _error = s.lanFailure);
         return;
       }
-      final address = lanAddressFromQr(uri);
-      if (address == null || !g.lan.addAddress(address)) {
+      final invite = LanInvite.parse(uri);
+      if (invite == null || !g.lan.addInvite(invite)) {
         setState(() => _error = s.lanInvalidAddress);
         return;
       }
       _busy = true;
+      showOUToast(context, s.lanConnecting(g.lan.connecting));
       Navigator.of(context).pop();
       return;
     }

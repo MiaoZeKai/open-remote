@@ -31,6 +31,10 @@ String serverLabel(S s, AppState g) => g.server.isNotEmpty
     ? g.server
     : (AppState.demoMode ? s.demoServer : s.serverUnset);
 
+/// Sign-in details cross the network in the clear. A bare host means HTTPS.
+bool isPlainServer(String address) =>
+    address.trimLeft().toLowerCase().startsWith('http://');
+
 bool isServerConnectionFailure(ORClientFailure failure) => switch (failure.code) {
   noServer ||
   ORClientFailure.invalidServer ||
@@ -45,7 +49,7 @@ bool isServerConnectionFailure(ORClientFailure failure) => switch (failure.code)
 
 /// User-facing text for a client failure, including details when available.
 String describeFailure(S s, ORClientFailure e) => switch (e.code) {
-  _ when e.message != null => e.message!,
+  _ when s.reason(e.message) != null => s.reason(e.message)!,
   ORClientFailure.invalidServer => s.invalidServer,
   noServer => s.serverNotSet,
   ORClientFailure.invalidCredentials => s.invalidEmail,
@@ -440,7 +444,7 @@ class _LoginFormState extends State<LoginForm> {
 }
 
 String _describeResetFailure(S s, ORClientFailure e) => switch (e.code) {
-  _ when e.message != null => e.message!,
+  _ when s.reason(e.message) != null => s.reason(e.message)!,
   'http_404' => s.passwordResetUnsupported,
   ORClientFailure.invalidResponse => s.passwordResetFailed,
   ORClientFailure.superseded => s.passwordResetFailed,
@@ -782,6 +786,13 @@ class ServerLine extends StatelessWidget {
                 style: t.label.copyWith(color: c.textTertiary),
               ),
             ),
+            if (isPlainServer(g.server)) ...[
+              const SizedBox(width: ORSpace.sm),
+              Text(
+                s.serverPlainTag,
+                style: t.caption.copyWith(color: c.warning),
+              ),
+            ],
             const SizedBox(width: ORSpace.sm),
             Text(
               g.connected || AppState.demoMode ? s.changeServer : s.configureServer,
@@ -941,6 +952,10 @@ class _ServerAddressEditorState extends State<_ServerAddressEditor> {
             ),
           ),
         ),
+        if (isPlainServer(address)) ...[
+          const SizedBox(height: ORSpace.sm),
+          Text(s.serverPlainHint, style: t.caption.copyWith(color: c.warning)),
+        ],
         if (AppState.defaultServer.isNotEmpty && address != AppState.defaultServer) ...[
           const SizedBox(height: ORSpace.sm),
           Align(

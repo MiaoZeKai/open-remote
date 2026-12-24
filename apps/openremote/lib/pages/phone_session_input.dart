@@ -262,7 +262,6 @@ extension _SessionInput on _PhoneSessionPageState {
     final mobileWin = _remoteWindows.activeMobileStream;
     final video = mobileWin?.effectiveCanvasSize ??
         _held?.pictureSize ??
-        _retainedSize ??
         _multiScreen.merged?.bounds.size ??
         _videoSize;
     final aspect = (video != null && video.height > 0)

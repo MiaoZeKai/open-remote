@@ -702,7 +702,7 @@ class SessionWindowShellState extends State<SessionWindowShell> {
           .where((d) => d.id == viewport.displayId)
           .firstOrNull;
       final label = disp?.label ??
-          (viewport.title.isNotEmpty ? viewport.title : '屏幕 ${viewport.slot + 1}');
+          (viewport.title.isNotEmpty ? viewport.title : S.ofSystem.screenNumber(viewport.slot + 1));
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1013,6 +1013,14 @@ class SessionWindowShellState extends State<SessionWindowShell> {
           : (local) {
               closeMenu();
               unawaited(widget.client.dispatch(SessionCommand.setLocalCursor(local)));
+            },
+      actualSize: shared.actualSize,
+      // Only the main window's single picture; the others always fit.
+      onActualSize: !shared.isLive || isChild || shared.multiScreenMode != MultiScreenMode.single
+          ? null
+          : (on) {
+              closeMenu();
+              unawaited(widget.client.dispatch(SessionCommand.setActualSize(on)));
             },
       viewOnly: shared.viewOnly,
       onViewMode: !shared.isLive

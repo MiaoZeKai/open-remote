@@ -10,7 +10,11 @@ import 'package:openremote_ui/openremote_ui.dart'
 
 import 'file_transfer/file_transfer_service.dart' show FileSessionUnavailable;
 import 'file_transfer/files_process.dart' show FileHelperUnavailable;
+import 'gamepad.dart' show GamepadControl, GamepadLink;
 import 'virtual_keys.dart' show VKTrigger, VKType;
+
+part 'strings_reasons.dart';
+part 'strings_terminal.dart';
 
 /// App strings. The design system itself has no strings; apps own them.
 class S {
@@ -26,6 +30,21 @@ class S {
   );
 
   String _t(String zh, String en) => _zh ? zh : en;
+
+  /// A reason from the engine or the server, which write Chinese. Returns null
+  /// in English when there is no translation, so callers can use a general one.
+  String? reason(String? raw) {
+    if (raw == null || _zh || !_han.hasMatch(raw)) return raw;
+    // A cause or a count may follow the reason.
+    final text = raw.trim();
+    return _reasons[text] ??
+        _reasons[text.split(RegExp('[：（(:]')).first.trim()];
+  }
+
+  static final _han = RegExp(r'[\u4e00-\u9fff]');
+
+  /// Like [reason], for places that always show something.
+  String said(String raw) => reason(raw) ?? operationFailed;
 
   String get appName => _t('开源远控', 'Open Remote');
   String lanShareApps(String name) => _t(
@@ -52,13 +71,48 @@ class S {
     'This computer is in an account session. End that session first.',
   );
   String get lanOnly => _t('仅局域网', 'LAN only');
+  String get lanUsable => _t('局域网', 'LAN');
+  String get copyAddress => _t('复制地址', 'Copy address');
   String get lanNearby => _t('附近的设备', 'Nearby devices');
+  String get lanRecent => _t('最近设备', 'Recent devices');
+  String get lanPairAgain => _t('重新配对', 'Pair again');
+  String get lanRemoveRecent => _t('从最近设备移除', 'Remove from recent');
   String get lanPair => _t('配对', 'Pair');
   String get lanPairing => _t('配对中', 'Pairing');
   String get lanVisible =>
       _t('允许附近的设备发现我', 'Discoverable on the local network');
   String get lanVisibleHint =>
       _t('关闭后仅允许已配对设备连接', 'Turn off to allow only paired devices to connect');
+  String get lanPublic => _t('允许公网地址配对', 'Allow pairing over public addresses');
+  String get lanPublicHint => _t(
+    '仅在学校或公司内网使用公网地址时需要',
+    'Only needed when your network uses public addresses',
+  );
+  String get lanPublicWarning => _t(
+    '开启后，互联网上的设备可能访问本机的配对端口。\n\n'
+        '新设备须使用本机的配对码或配对链接，并经本机确认。通过同一账号或组网连接时无需开启。',
+    'Devices on the internet may then reach the pairing port of this computer.\n\n'
+        'New devices still need your pairing code or link, and your approval. You do not need this when both devices share an account or a VPN.',
+  );
+  String get lanPublicOff => _t(
+    '关闭后，通过公网地址连接的设备将立即断开，且无法再次连接。配对记录会保留，重新开启后即可恢复。局域网和组网连接不受影响。',
+    'Devices on public addresses disconnect now and cannot return. Pairings are kept for when you turn this on again. LAN and VPN connections are unaffected.',
+  );
+  String get lanPublicAvailable => _t(
+    '本机仅有公网地址，请先在「局域网配对」中开启「允许公网地址配对」',
+    'This computer only has a public address. Turn on "Allow pairing over public addresses" in LAN pairing first',
+  );
+  String get lanPublicCode => _t(
+    '在其他设备上扫码，或输入地址、粘贴配对链接。配对码和链接 5 分钟内有效，仅限一台设备使用',
+    'On another device, scan, enter an address or paste the link. The code and link last 5 minutes, for one device',
+  );
+  String get lanCopyLink => _t('复制配对链接', 'Copy pairing link');
+  String get lanPublicNeedsCode => _t(
+    '公网地址须扫描被控端的配对码，或粘贴配对链接',
+    'For a public address, scan the code on the host or paste its pairing link',
+  );
+  String get turnOn => _t('开启', 'Turn on');
+  String get turnOff => _t('关闭', 'Turn off');
   String get lanWelcome => _t(
     '登录后可跨网访问，局域网内可直接配对',
     'Sign in for remote access or pair locally',
@@ -106,15 +160,49 @@ class S {
     'Check secure storage permissions',
   );
   String get lanFailure => _t(
-    '连接失败，请确认两端在同一局域网',
-    'Connect both devices to the same LAN',
+    '连接失败，请确认两端在同一局域网或组网内',
+    'Connect both devices to the same LAN or VPN',
+  );
+  String lanFailureFor(String? reason) => switch (reason) {
+    'closed' => _t(
+      '被控端近期拒绝过配对，请在被控端打开「本机配对码与地址」后重试',
+      'Recently refused. Open "Pairing code and address" on the host, then retry',
+    ),
+    'offline' => _t(
+      '无法连接该地址，请检查地址、端口和两端的组网状态',
+      'No answer. Check the address, port and VPN on both devices',
+    ),
+    'changed' => _t(
+      '该地址已属于另一台设备，请在被控端查看新地址',
+      'Another device uses this address now. Check the new one on the host',
+    ),
+    'declined' => _t('配对已取消、被拒绝或超时', 'Pairing was cancelled, refused or timed out'),
+    'slow' => _t('网络较慢，连接超时，请重试', 'The network is too slow. Try again'),
+    'refused' => _t(
+      '被控端拒绝了连接，请更新到最新版，并允许附近的设备发现它',
+      'The host refused. Update it and make it discoverable',
+    ),
+    _ => lanFailure,
+  };
+  String lanConnecting(List<String> addresses) => addresses.length == 1
+      ? _t('正在连接 ${addresses.single}', 'Connecting to ${addresses.single}')
+      : _t('正在连接被控端', 'Connecting to the host');
+  String lanConnectFailed(List<String> addresses) => addresses.length == 1
+      ? _t(
+          '未能连接 ${addresses.single}',
+          'Could not connect to ${addresses.single}',
+        )
+      : _t('未能连接被控端', 'Could not connect to the host');
+  String get lanOverlayHint => _t(
+    '通过组网连接时，请扫码或输入地址',
+    'On a VPN, scan or enter the address',
   );
   String get lanAddressHint => _t(
-    '填写被控端显示的局域网地址和端口',
-    'Enter the host IP and port',
+    '填写局域网或组网地址和端口',
+    'Enter a LAN or VPN address',
   );
   String get lanInvalidAddress =>
-      _t('请输入有效的局域网地址和端口', 'Enter a valid LAN address and port');
+      _t('请输入有效的内网地址和端口', 'Enter a valid private address and port');
   String get lanPairTitle => _t('局域网配对', 'LAN pairing');
   String get lanNotPaired =>
       _t('配对后无需登录即可在局域网连接', 'Pair to connect locally without signing in');
@@ -224,7 +312,7 @@ class S {
   String fileError(Object error) => switch (error) {
     FileHelperUnavailable() => _t('当前安装缺少文件传输组件。', 'The file transfer helper is missing.'),
     FileSessionUnavailable() => _t('文件传输服务已断开。', 'The file transfer service has disconnected.'),
-    _ => error.toString(),
+    _ => reason(error.toString()) ?? operationFailed,
   };
   String fileDeleteWarning(int count, bool remote) => remote
       ? _t('永久删除远端的 $count 个项目？', 'Permanently delete $count items on the remote device?')
@@ -896,10 +984,20 @@ class S {
   String get reconnectingSession => _t('正在重新连接…', 'Reconnecting…');
   String get reconnectingTip =>
       _t('网络恢复后会自动继续', 'Continues when the network is back');
+  String cannotConnectTo(String device) =>
+      _t('无法连接 $device', "Can't connect to $device");
+  String get connectionLost => _t('连接已断开', 'Disconnected');
   String connectingTo(String device) => _t('正在连接 $device…', 'Connecting to $device…');
   String get waitingApproval =>
       _t('等待对方接受', 'Waiting for the other side to accept');
   String get remoteFailed => _t('连接失败', 'Connection failed');
+  String get connectionDetail => _t('详情', 'Details');
+  String get connectionDetailTitle => _t('连接详情', 'Connection details');
+  String waitingForDevice(String name) =>
+      _t('等待 $name 同意…', 'Waiting for $name to accept…');
+  String get exitSession => _t('退出', 'Exit');
+  String screenNumber(int n) => _t('屏幕 $n', 'Display $n');
+  String get remoteDevice => _t('远程设备', 'Remote device');
   String get remoteEnded => _t('远程连接已结束', 'The remote session has ended');
   String get close => _t('关闭', 'Close');
   // Incoming requests
@@ -1419,6 +1517,7 @@ class S {
   String get vkDpadKeys => _t('方向按键', 'Keys');
   String get vkArrowKeys => _t('方向键', 'Arrows');
   String get vkSize => _t('大小', 'Size');
+  String get vkScrollSpeed => _t('滚动速度', 'Scroll speed');
   String get vkLabel => _t('显示文字', 'Label');
   String get vkLabelHint => _t('留空则显示按键名', 'Leave empty for the key name');
   String get vkHandleHint => _t(
@@ -1561,8 +1660,24 @@ class S {
   String get remoteDisplayReconnect => _t('重新连接', 'Reconnect');
   String get virtualDisplayScale => _t('虚拟屏缩放', 'Virtual display scaling');
   String get avoidObstructions => _t('避开屏幕遮挡', 'Avoid screen cutouts');
-  String get videoCodec => _t('编码方式', 'Video codec');
+  String get videoCodec => _t('视频编码', 'Video codec');
   String get hardwareEncoderTag => _t('硬编', 'HW');
+  String get videoGroup => _t('视频', 'Video');
+  String get videoSettingsFooter => _t(
+    '更改后，下次连接生效。选的方式用不了时自动选择；两边格式不同时，以控制方为准。',
+    'Changes apply to the next connection. A choice that cannot be used falls back to automatic; if the two sides pick different formats, the controlling side wins.',
+  );
+  String get automaticRecommended => _t('自动（推荐）', 'Automatic (recommended)');
+  String get videoEncodingHint => _t('本机被控制时', 'When this device is controlled');
+  String get videoDecoding => _t('视频解码', 'Video decoding');
+  String get videoDecodingHint => _t('本机控制别人时', 'When controlling other devices');
+  String get systemEncoder => _t('系统编码器', 'system encoder');
+  String hardwareEncoding(String? way) =>
+      way == null ? _t('硬编', 'hardware') : _t('硬编（$way）', 'hardware ($way)');
+  String get softwareEncoding => _t('软编（CPU）', 'software (CPU)');
+  String get hardwareDecoding => _t('硬解', 'hardware');
+  String get softwareDecoding => _t('软解（CPU）', 'software (CPU)');
+  String get softwareDecodeTag => _t('软解', 'SW decode');
   String get videoColorError => _t('当前链路无法启用所选色彩模式', 'This connection could not use the selected colour mode');
   String get androidTrueColorUnavailable => _t(
     '这台设备不支持 H.265 4:4:4 硬解',
@@ -1601,7 +1716,18 @@ class S {
     '画质或显示正在调整，请稍后重试',
     'A video or display change is in progress. Try again shortly.',
   );
-  String get videoCodecError => _t('无法切换编码方式', 'Could not change the video codec');
+  String get videoCodecError => _t('无法切换视频编码', 'Could not change the video codec');
+  String get softwareH265Notice => _t(
+    '本机只能用 CPU 解码 H.265，画面可能卡顿',
+    'This device decodes H.265 on the CPU, so the picture may stutter',
+  );
+  String get useH264 => _t('改用 H.264', 'Use H.264');
+  String get decodeFailed => _t('本机无法解码画面', 'This device cannot decode the picture');
+  String get decodeFailedReconnect => _t('请重新连接后再试', 'Reconnect and try again');
+  String get decodeFailedSoftware => _t(
+    '可在设置的「视频解码」中选择软解，再重新连接',
+    'Choose software under Video decoding in Settings, then reconnect',
+  );
   String get videoQualityTimeout => _t('被控端未确认画质调整，请稍后重试', 'The remote device did not confirm the video change. Try again.');
   String get customBitrate => _t('自定义码率', 'Custom bitrate');
   String get systemActions => _t('系统操作', 'System actions');
@@ -1708,6 +1834,11 @@ class S {
     '填写开源远控服务器地址。公网地址使用 HTTPS，局域网地址可用 HTTP。',
     'Enter your Open Remote server address. Use HTTPS for public servers. Local servers may use HTTP.',
   );
+  String get serverPlainTag => _t('未加密', 'Not encrypted');
+  String get serverPlainHint => _t(
+    '此连接未加密，同一网络中的其他人可能获取登录信息。建议使用 HTTPS。',
+    'This connection is not encrypted. Others on the network may capture your sign-in details. Use HTTPS if you can.',
+  );
   String get configureServer => _t('配置服务器', 'Configure server');
   String get reconfigureServer => _t('重新配置服务器', 'Reconfigure server');
   String get useDefaultServer => _t('使用默认地址', 'Use default address');
@@ -1802,6 +1933,11 @@ class S {
   String get demoServer => _t('未设置（演示）', 'Not set (demo)');
   String get invalidServer =>
       _t('服务器地址无效。公网地址需使用 https', 'Invalid address. Public servers need https');
+  String get serverOffline => _t('无法连接服务器', "Can't reach the server");
+  String get serverOfflinePaired => _t(
+    '无法连接服务器，已配对设备不受影响',
+    "Can't reach the server. Paired devices still work",
+  );
   String get networkError => _t(
     '无法连接服务器，请检查地址和网络',
     "Can't reach the server. Check the address and network",
@@ -2044,6 +2180,118 @@ class S {
     '连接蓝牙或有线鼠标后即可锁定到远控画面内操作。',
     'Connect a Bluetooth or USB mouse to lock the pointer inside the remote screen.',
   );
+  // Game controllers.
+  String get gamepad => _t('手柄', 'Controller');
+  String get noGamepadConnected => _t('未检测到手柄', 'No controller');
+  String noGamepadConnectedHint({required bool ios}) => ios
+      ? _t(
+          '在系统蓝牙里连接手柄。iPhone 只支持系统认可的手柄，国产手柄请切到 Xbox 或 PS 模式再连。',
+          'Pair a controller in Bluetooth settings. iOS supports certain controllers only; try the Xbox or PlayStation mode of others.',
+        )
+      : _t(
+          '用蓝牙或数据线连接手柄后会自动识别。',
+          'Connect a Bluetooth or USB controller to use it here.',
+        );
+  String get gamepadEnabled => _t('用手柄控制电脑', 'Use controller on remote PC');
+  String get gamepadEnabledHint => _t(
+    '电脑上会出现一个 Xbox 手柄',
+    'The remote PC sees an Xbox controller',
+  );
+  String gamepadStatus(GamepadLink link, String? error) => switch (link) {
+    GamepadLink.unsupported => _t(
+      '被控端不支持手柄，需要新版 Windows 端',
+      'The remote device does not support controllers. An up-to-date Windows host is required.',
+    ),
+    GamepadLink.idle => _t('未启用', 'Not in use'),
+    GamepadLink.connecting => _t('正在连接…', 'Connecting…'),
+    GamepadLink.driverMissing => _t(
+      '电脑还没有安装手柄驱动',
+      'The controller driver is not installed on the PC',
+    ),
+    GamepadLink.installing => _t(
+      '请在电脑上确认安装',
+      'Confirm the installation on the PC',
+    ),
+    GamepadLink.ready => _t('已连接到电脑', 'Connected to the PC'),
+    GamepadLink.failed => switch (error) {
+      'gamepad-driver-install-failed' => _t(
+        '驱动没有装上，可能是在电脑上取消了安装',
+        'The driver was not installed. It may have been cancelled on the PC.',
+      ),
+      'gamepad-driver-restart-required' => _t(
+        '驱动已安装，重启电脑后可用',
+        'The driver is installed. Restart the PC to use it.',
+      ),
+      'gamepad-timeout' => _t('电脑没有回应', 'The PC did not respond'),
+      _ => _t('手柄连接失败', 'Could not connect the controller'),
+    },
+  };
+  String get gamepadDriverMissingToast => _t(
+    '检测到手柄，但电脑还没有手柄驱动。可在「外设 → 手柄」里安装',
+    'The PC has no controller driver yet. Install it in Peripherals → Controller.',
+  );
+  String get gamepadInstallDriver => _t('安装手柄驱动', 'Install controller driver');
+  String get gamepadInstallDriverHint => _t(
+    '会在电脑上安装 ViGEmBus 驱动，需要在电脑上确认',
+    'Installs the ViGEmBus driver. Confirm it on the PC.',
+  );
+  String get gamepadLimited => _t('手柄的模式可能不对', 'The controller may be in the wrong mode');
+  String get gamepadLimitedHint => _t(
+    '没有检测到右摇杆或线性扳机。如果手柄能切换模式，请切到 Xbox（X）模式再连。',
+    'No right stick or analog triggers. If it has several modes, switch it to Xbox (X) mode.',
+  );
+  String get gamepadTest => _t('测试手柄', 'Test controller');
+  String get gamepadTestHint => _t(
+    '按下按键、推动摇杆，看是否对应。在这个页面操作不会传到电脑。',
+    'Press buttons and move the sticks to check them. Nothing is sent to the PC from this page.',
+  );
+  String get gamepadControls => _t('改按键', 'Change buttons');
+  String get gamepadResetControls => _t('恢复默认', 'Reset to default');
+  String get gamepadDefault => _t('默认', 'Default');
+  String get gamepadCustom => _t('已修改', 'Changed');
+  String get gamepadNoSource => _t('没有', 'None');
+  String get gamepadSwapFaceButtons => _t('交换 A/B、X/Y', 'Swap A/B and X/Y');
+  String get gamepadSwapFaceButtonsHint => _t(
+    '适合按任天堂布局标字的手柄',
+    'For controllers labelled in the Nintendo layout',
+  );
+  String get gamepadRumble => _t('振动', 'Vibration');
+  String get gamepadDeadZone => _t('摇杆死区', 'Stick dead zone');
+  String get gamepadDeadZoneHint => _t(
+    '松手后画面还在慢慢动，就调大一点',
+    'Raise it if things keep drifting after you let go',
+  );
+  String get gamepadLeftStick => _t('左摇杆', 'Left stick');
+  String get gamepadRightStick => _t('右摇杆', 'Right stick');
+  String gamepadCapture(GamepadControl control) => switch (control) {
+    GamepadControl.lx || GamepadControl.rx => _t('向右推摇杆…', 'Push right…'),
+    GamepadControl.ly || GamepadControl.ry => _t('向上推摇杆…', 'Push up…'),
+    _ => _t('请按一下…', 'Press it…'),
+  };
+  String gamepadControl(GamepadControl control) => switch (control) {
+    GamepadControl.a => 'A',
+    GamepadControl.b => 'B',
+    GamepadControl.x => 'X',
+    GamepadControl.y => 'Y',
+    GamepadControl.lb => 'LB',
+    GamepadControl.rb => 'RB',
+    GamepadControl.lt => 'LT',
+    GamepadControl.rt => 'RT',
+    GamepadControl.back => _t('返回键', 'Back'),
+    GamepadControl.start => _t('菜单键', 'Start'),
+    GamepadControl.guide => _t('主页键', 'Guide'),
+    GamepadControl.ls => _t('按下左摇杆', 'Left stick click'),
+    GamepadControl.rs => _t('按下右摇杆', 'Right stick click'),
+    GamepadControl.up => _t('方向上', 'D-pad up'),
+    GamepadControl.down => _t('方向下', 'D-pad down'),
+    GamepadControl.left => _t('方向左', 'D-pad left'),
+    GamepadControl.right => _t('方向右', 'D-pad right'),
+    GamepadControl.lx => _t('左摇杆 左右', 'Left stick left/right'),
+    GamepadControl.ly => _t('左摇杆 上下', 'Left stick up/down'),
+    GamepadControl.rx => _t('右摇杆 左右', 'Right stick left/right'),
+    GamepadControl.ry => _t('右摇杆 上下', 'Right stick up/down'),
+  };
+
   String get externalMouseSettings => _t('鼠标设置', 'Mouse settings');
   String get externalKeyboardSettings => _t('键盘设置', 'Keyboard settings');
   String get immersiveMouse => _t('沉浸式鼠标', 'Immersive mouse');

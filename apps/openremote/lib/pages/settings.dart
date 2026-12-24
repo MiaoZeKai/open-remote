@@ -15,6 +15,7 @@ import '../strings.dart';
 import 'keyboard_settings.dart';
 import 'login.dart';
 import 'macos_general_settings.dart';
+import 'video_settings.dart';
 import 'windows_general_settings.dart';
 
 List<ORSegment<ThemeMode>> _themeOptions(S s) => [
@@ -194,6 +195,7 @@ class SettingsPage extends StatelessWidget {
                 _PhoneAppearance(appearance: appearance),
                 const SizedBox(height: ORSpace.lg),
                 const _GeneralGroup(),
+                const VideoSettings(),
                 if (g.updates.supported && !AppState.demoMode) ...[
                   const SizedBox(height: ORSpace.lg),
                   _SettingsGroup(

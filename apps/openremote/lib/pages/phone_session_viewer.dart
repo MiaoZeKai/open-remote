@@ -45,6 +45,7 @@ extension _SessionViewer on _PhoneSessionPageState {
     _clipboard?.close();
     _clipboard = null;
     _clearMicrophone();
+    _gamepad.resetLink();
     _setState(() {
       _phase = switching ? RemotePhase.switching : RemotePhase.connecting;
       _error = null;
@@ -58,6 +59,10 @@ extension _SessionViewer on _PhoneSessionPageState {
       _colorFeedback.value = null;
     });
     try {
+      unawaited(_decodeNotice.load().then((_) => _checkSoftwareDecode()));
+      unawaited(_startupCodec.load().then((_) {
+        if (mounted) _applyVideoQuality();
+      }));
       final viewer = await ORRemoteViewer.start(
         server: t.server,
         token: t.token,
@@ -145,15 +150,9 @@ extension _SessionViewer on _PhoneSessionPageState {
     _stopSessionMicrophone();
     final old = _viewer;
     final switching = _recovery.active || _switchingToControl || keepSwitching;
-    if (_recovery.active && old != null && _videoSize != null) {
-      _held = RetainedPicture(
-        old,
-        _videoSize!,
-        _showHDR,
-        colorTexture: _colorTextureId,
-        multiScreen: _multiScreen,
-      );
-    }
+    final closing = switching && old != null && _videoSize != null
+        ? _holdPicture(old)
+        : old?.stop();
     _viewer = null;
     _unlock.bind(null);
     _clipboard?.close();
@@ -161,7 +160,7 @@ extension _SessionViewer on _PhoneSessionPageState {
     _setState(() => _phase = switching ? RemotePhase.switching : RemotePhase.connecting);
     try {
       try {
-        if (old != _held?.viewer) await old?.stop();
+        await closing;
       } on PlatformException {
         // A failed viewer may already have been removed by the native side.
       } on MissingPluginException {
@@ -186,7 +185,10 @@ extension _SessionViewer on _PhoneSessionPageState {
     _resumeRejoin = _inBackground && _remote?.isAssist == false;
     unawaited(_events?.cancel());
     _events = null;
-    unawaited(_viewer?.stop());
+    if (_viewer case final viewer?) {
+      // The frame waits in its texture however long the app stays away.
+      unawaited(_resumeRejoin && _videoSize != null ? _holdPicture(viewer) : viewer.stop());
+    }
     _viewer = null;
     _releaseRefreshRate();
     _clipboard?.close();
@@ -201,7 +203,9 @@ extension _SessionViewer on _PhoneSessionPageState {
     }
     _setState(() {
       _phase = RemotePhase.failed;
-      _error = ReconnectWindow.timeout;
+      _error = _firstConnection
+          ? _recovery.detail ?? ReconnectWindow.firstTimeout
+          : ReconnectWindow.timeout;
       _clearMicrophone();
     });
   }
@@ -350,7 +354,7 @@ extension _SessionViewer on _PhoneSessionPageState {
             }
           case 'recovering':
             if (_micOn || _micChanging) unawaited(_setMicrophone(false));
-            _recovery.begin(_expireRecovery);
+            _recovery.begin(_expireRecovery, first: _firstConnection);
             _setState(() {
               _stats = resetStatsForRecovery(_statsTracker, _stats);
             });
@@ -393,6 +397,7 @@ extension _SessionViewer on _PhoneSessionPageState {
         _syncCursorVisibility();
         _restoreSecurityPreferences();
       case 'video-size':
+        _connectedOnce = true;
         if (!_receivedFirstFrame) {
           _receivedFirstFrame = true;
           widget.onFirstFrame?.call();
@@ -444,16 +449,20 @@ extension _SessionViewer on _PhoneSessionPageState {
       case 'mode-error':
         _setState(() => _stats = _stats.copyWith(pending: false));
         _applyVideoQuality();
-        _showError(e['error'] as String? ?? S.of(context).remoteFailed);
+        _showError(S.of(context).reason(e['error'] as String?) ?? S.of(context).remoteFailed);
       case 'session-error':
-        _showError(e['error'] as String? ?? S.of(context).remoteFailed);
+        _showError(S.of(context).reason(e['error'] as String?) ?? S.of(context).remoteFailed);
       case 'video-error':
       case 'quality-error':
         if (e['kind'] == 'video-error') {
           _setState(() => _stats = _stats.copyWith(pending: false));
         }
         if (!_finishVideoQuality(e)) {
-          _showError(e['error'] as String? ?? S.of(context).remoteFailed);
+          _showError(S.of(context).reason(e['error'] as String?) ?? S.of(context).remoteFailed);
+        }
+      case final String kind when kind.startsWith('gamepad-'):
+        if (_gamepad.onRemoteEvent(e)) {
+          _showHint(S.of(context).gamepadDriverMissingToast);
         }
       case 'microphone-unavailable':
         _m.update(_clearMicrophone);
@@ -491,6 +500,8 @@ extension _SessionViewer on _PhoneSessionPageState {
           }
           _stats = _stats.applyCodecEvent(e);
         });
+        _checkSoftwareDecode();
+        _applyVideoQuality();
       case 'codec-applied':
       case 'codec-error':
         final fallback = e['id'] == 'color-fallback';
@@ -503,7 +514,10 @@ extension _SessionViewer on _PhoneSessionPageState {
               .applyCodecEvent(e)
               .copyWith(clearLocalFrameStats: true);
         });
-        if (e['kind'] == 'codec-error') {
+        final retrying = _startupCodec.retry(e, () {
+          if (mounted) _applyVideoQuality();
+        });
+        if (e['kind'] == 'codec-error' && !retrying) {
           final s = S.of(context);
           if (color != null) {
             final message = _colorSwitchError(s, color, e['error']);
@@ -513,11 +527,16 @@ extension _SessionViewer on _PhoneSessionPageState {
             _showError(s.videoCodecError);
           }
         }
+        _checkSoftwareDecode();
         _applyVideoQuality();
       case 'decoder':
         _setState(
           () => _stats = _stats.copyWith(decoder: e['decoder'] as String?),
         );
+        _checkSoftwareDecode();
+      case 'decode-failed':
+        // Decoding stops in the background and restarts on return.
+        if (_appForeground) _decodeNotice.failed(context, _stats, _useH264);
       case 'frame-stats':
         _statsTracker.applyHostFrameStats(e, displaysBusy: _displays.busy);
       case 'local-frame-stats':
@@ -537,11 +556,12 @@ extension _SessionViewer on _PhoneSessionPageState {
           _restoreSecurityPreferences();
         }
       case 'error':
+        _decodeNotice.dismiss();
         _stopSessionMicrophone();
         if (_remote?.isAssist == false && _recovery.retry(e, background: _inBackground) &&
             (_manualReconnect || _recovery.active || e['errorCode'] != 'account_host_unavailable' || _hostReconnectAttempt == null)) {
           _releaseAllInput();
-          _recovery.begin(_expireRecovery);
+          _recovery.begin(_expireRecovery, first: _firstConnection);
           _recovery.detail = e['error'] as String?;
           _manualReconnect = true;
           _hostReconnectAttempt = null;
@@ -565,6 +585,8 @@ extension _SessionViewer on _PhoneSessionPageState {
         _releaseAllInput();
         _releaseRefreshRate();
         _clipboard?.close();
+        // The native side may still hold the last frame for a retry.
+        unawaited(_viewer?.stop());
         final problem = _remote?.isAssist == true
             ? assistCodeError(context, e)
             : null;
@@ -582,6 +604,7 @@ extension _SessionViewer on _PhoneSessionPageState {
         });
         if (problem != null) unawaited(_retryAssistCode(problem));
       case 'ended':
+        _decodeNotice.dismiss();
         _recovery.end();
         _switchingToControl = false;
         _switchingWaitingApproval = false;
@@ -674,6 +697,14 @@ extension _SessionViewer on _PhoneSessionPageState {
     _ => s.videoColorError,
   };
 
+  void _useH264() {
+    if (mounted) _setVideoCodec('h264');
+  }
+
+  void _checkSoftwareDecode() {
+    if (mounted) _decodeNotice.softwareH265(context, _stats, _useH264);
+  }
+
   void _setVideoCodec(String preference, {String? feedbackColor}) {
     final viewer = _viewer;
     if (viewer == null || _stats.codecPending) return;
@@ -699,6 +730,8 @@ extension _SessionViewer on _PhoneSessionPageState {
       }
       return;
     }
+    _startupCodec.cancel();
+    _decodeNotice.dismiss();
     _releaseAllInput();
     final id = _nextChangeId();
     _codecRequest = (id: id, color: color);
@@ -737,6 +770,17 @@ extension _SessionViewer on _PhoneSessionPageState {
     final changeBitrate =
         (_m.bitrateMbps != null || _requestedBitrate != null) &&
         _requestedBitrate != targetBitrate;
+    if (!changeFormat) {
+      if (_startupCodec.take(_stats) case final String codec) {
+        final id = _nextChangeId();
+        _startupCodec.sent(id);
+        _codecRequest = (id: id, color: null);
+        _setState(() => _stats = _stats.copyWith(codecPending: true));
+        _streamStalls.settingsChanged();
+        viewer.setVideoCodec(id, codec);
+        return;
+      }
+    }
     if (!changeFormat && !changeBitrate) {
       return;
     }

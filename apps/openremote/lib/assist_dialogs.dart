@@ -69,7 +69,7 @@ Future<bool> showFixedPasswordPrompt(
             if (!context.mounted) return;
             setState(() {
               busy = false;
-              error = e.message ?? s.operationFailed;
+              error = s.reason(e.message) ?? s.operationFailed;
             });
           }
         }
@@ -87,7 +87,7 @@ Future<bool> showFixedPasswordPrompt(
             if (!context.mounted) return;
             setState(() {
               busy = false;
-              error = e.message ?? s.operationFailed;
+              error = s.reason(e.message) ?? s.operationFailed;
             });
           }
         }
@@ -192,7 +192,7 @@ Future<void> showAssistSettingsDialog(BuildContext context, AppState g) async {
             if (!context.mounted) return;
             setState(() {
               busy = false;
-              error = e.message ?? s.operationFailed;
+              error = s.reason(e.message) ?? s.operationFailed;
             });
           }
         }
@@ -377,7 +377,7 @@ Future<bool> showAddFavoriteDialog(
             if (!context.mounted) return;
             setState(() {
               busy = false;
-              error = e.message ?? s.operationFailed;
+              error = s.reason(e.message) ?? s.operationFailed;
             });
           }
         }
@@ -490,7 +490,7 @@ Future<bool> showEditFavoriteDialog(
             if (!context.mounted) return;
             setState(() {
               busy = false;
-              error = e.message ?? s.operationFailed;
+              error = s.reason(e.message) ?? s.operationFailed;
             });
           }
         }
@@ -587,7 +587,7 @@ Future<bool> showRemoveFavoriteDialog(
             if (!context.mounted) return;
             setState(() {
               busy = false;
-              error = e.message ?? s.operationFailed;
+              error = s.reason(e.message) ?? s.operationFailed;
             });
           }
         }

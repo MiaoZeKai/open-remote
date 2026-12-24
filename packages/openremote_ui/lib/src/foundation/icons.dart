@@ -321,6 +321,7 @@ abstract final class AppIcons {
 /// line up side by side.
 abstract final class ORIcons {
   static const IconData windows = CupertinoIcons.square_on_square;
+  static const IconData copy = CupertinoIcons.square_on_square;
   static const IconData notifications = CupertinoIcons.bell;
   // Shared by the sidebar, Flutter tabs and native iOS tabs.
   static const IconData devices = CupertinoIcons.tv;

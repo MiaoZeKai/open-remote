@@ -152,6 +152,8 @@ class WindowStreamStats {
       mode: shared.mode,
       codecPreference: shared.codecPreference,
       codecOptions: shared.codecOptions,
+      softwareCodecs: shared.softwareCodecs,
+      codecEncoders: shared.codecEncoders,
       codecPending: shared.codecPending,
       sdrColor: shared.sdrColor,
       fps: (outputFps != null && outputFps! > 0) ? outputFps : (fps ?? shared.fps),
@@ -265,6 +267,8 @@ Map<String, Object?> remoteStatsToJson(RemoteStats st) => {
   'codec': ?st.codec,
   'codecPreference': st.codecPreference,
   'codecOptions': st.codecOptions,
+  if (st.softwareCodecs.isNotEmpty) 'softwareCodecs': [...st.softwareCodecs],
+  if (st.codecEncoders.isNotEmpty) 'codecEncoders': st.codecEncoders,
   'codecPending': st.codecPending,
   'sdrColor': st.sdrColor,
   'captureMs': ?st.captureMs,
@@ -324,6 +328,14 @@ RemoteStats remoteStatsFromJson(Object? raw) {
     codec: raw['codec'] as String?,
     codecPreference: raw['codecPreference'] as String? ?? 'auto',
     codecOptions: Map.unmodifiable(codecOptions),
+    softwareCodecs: {
+      if (raw['softwareCodecs'] case final List<Object?> codecs) ...codecs.whereType<String>(),
+    },
+    codecEncoders: {
+      if (raw['codecEncoders'] case final Map<Object?, Object?> encoders)
+        for (final e in encoders.entries)
+          if (e.key is String && e.value is List) e.key as String: (e.value as List).whereType<String>().toList(),
+    },
     codecPending: raw['codecPending'] == true,
     sdrColor: raw['sdrColor'] as String? ?? 'normal',
     captureMs: (raw['captureMs'] as num?)?.toDouble(),
@@ -619,6 +631,7 @@ class SessionSharedState {
     this.micInputUid,
     this.micInputs = const [],
     this.localCursor = true,
+    this.actualSize = false,
     this.sendShortcuts = false,
     this.nextDisplayShortcut = '',
     this.viewModeShortcut = '⌥⇧V',
@@ -681,6 +694,9 @@ class SessionSharedState {
 
   // Input / shortcuts / quality / remote windows / files
   final bool localCursor;
+
+  /// One remote pixel on one of this screen's, instead of fitting the window.
+  final bool actualSize;
   final bool sendShortcuts;
   final String nextDisplayShortcut;
   final String viewModeShortcut;
@@ -742,6 +758,7 @@ class SessionSharedState {
     bool clearMicInputUid = false,
     List<MicInputItem>? micInputs,
     bool? localCursor,
+    bool? actualSize,
     bool? sendShortcuts,
     String? nextDisplayShortcut,
     String? viewModeShortcut,
@@ -794,6 +811,7 @@ class SessionSharedState {
     micInputUid: clearMicInputUid ? null : (micInputUid ?? this.micInputUid),
     micInputs: micInputs ?? this.micInputs,
     localCursor: localCursor ?? this.localCursor,
+    actualSize: actualSize ?? this.actualSize,
     sendShortcuts: sendShortcuts ?? this.sendShortcuts,
     nextDisplayShortcut: nextDisplayShortcut ?? this.nextDisplayShortcut,
     viewModeShortcut: viewModeShortcut ?? this.viewModeShortcut,
@@ -848,6 +866,7 @@ class SessionSharedState {
     'micInputUid': ?micInputUid,
     'micInputs': [for (final m in micInputs) m.toJson()],
     'localCursor': localCursor,
+    'actualSize': actualSize,
     'sendShortcuts': sendShortcuts,
     'nextDisplayShortcut': nextDisplayShortcut,
     'viewModeShortcut': viewModeShortcut,
@@ -931,6 +950,7 @@ class SessionSharedState {
             ])
           : const [],
       localCursor: raw['localCursor'] != false,
+      actualSize: raw['actualSize'] == true,
       sendShortcuts: raw['sendShortcuts'] == true,
       nextDisplayShortcut: raw['nextDisplayShortcut'] as String? ?? '',
       viewModeShortcut: raw['viewModeShortcut'] as String? ?? '⌥⇧V',
@@ -987,6 +1007,7 @@ class SessionSharedState {
       other.micInputUid == micInputUid &&
       listEquals(other.micInputs, micInputs) &&
       other.localCursor == localCursor &&
+      other.actualSize == actualSize &&
       other.sendShortcuts == sendShortcuts &&
       other.nextDisplayShortcut == nextDisplayShortcut &&
       other.viewModeShortcut == viewModeShortcut &&
@@ -1038,6 +1059,7 @@ class SessionSharedState {
     micInputUid,
     Object.hashAll(micInputs),
     localCursor,
+    actualSize,
     sendShortcuts,
     nextDisplayShortcut,
     viewModeShortcut,
@@ -1230,6 +1252,9 @@ class SessionCommand {
 
   factory SessionCommand.setLocalCursor(bool local) =>
       SessionCommand('cmd.setLocalCursor', {'local': local});
+
+  factory SessionCommand.setActualSize(bool on) =>
+      SessionCommand('cmd.setActualSize', {'on': on});
 
   factory SessionCommand.toggleSendShortcuts() =>
       const SessionCommand('cmd.toggleSendShortcuts');

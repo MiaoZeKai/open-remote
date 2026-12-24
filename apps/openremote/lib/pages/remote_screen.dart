@@ -10,6 +10,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:material_ui/material_ui.dart';
@@ -38,6 +39,7 @@ import 'session/session_unlock.dart';
 import 'session/reconnect.dart';
 import 'session/stream_stall_monitor.dart';
 import 'session/windows_hdr_viewport.dart';
+import 'video_settings.dart';
 
 export 'session/remote_models.dart';
 
@@ -60,6 +62,7 @@ class RemoteScreen extends StatefulWidget {
     this.preferredLimit,
     this.preferredFps,
     this.localCursor = true,
+    this.actualSize = false,
     this.reconnecting = false,
     this.stats,
     this.security,
@@ -111,6 +114,10 @@ class RemoteScreen extends StatefulWidget {
   /// and ours is hidden. Control sessions only; view-only always shows the
   /// remote cursor.
   final bool localCursor;
+
+  /// One remote pixel on one of this screen's. A picture larger than the
+  /// window moves when the pointer reaches an edge.
+  final bool actualSize;
   final bool hideWindowsHdr;
   final List<GlobalKey> windowsHdrExclusions;
 
@@ -134,7 +141,7 @@ class RemoteScreen extends StatefulWidget {
 }
 
 class RemoteScreenState extends State<RemoteScreen>
-    with WidgetsBindingObserver
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin
     implements CtlScreen {
   @override
   ValueListenable<RemoteStats>? get ctlStats => widget.stats;
@@ -165,6 +172,15 @@ class RemoteScreenState extends State<RemoteScreen>
   final _clipboardKeys = <String>{};
   int _buttons = 0;
   Offset _last = Offset.zero;
+
+  /// The top left corner of a picture larger than the window, in pixels.
+  Offset _corner = Offset.zero;
+  final _area = GlobalKey();
+  late final Ticker _edgeTicker;
+  Duration _edgeTicked = Duration.zero;
+  // Only once the pointer has been away from the edges: coming in from the
+  // toolbar must not move the picture.
+  bool _edgeArmed = false;
   final _focus = FocusNode(debugLabel: 'remote screen');
   String? _error;
   var _phase = RemotePhase.connecting;
@@ -174,6 +190,11 @@ class RemoteScreenState extends State<RemoteScreen>
   final _recovery = ReconnectWindow();
   String? get recoveryDetail => _recovery.detail;
 
+  /// This connection has shown a picture. Cleared by [reconnect].
+  bool get connectedOnce => _connectedOnce;
+  bool _connectedOnce = false;
+  bool get _first => !_connectedOnce && !widget.reconnecting;
+
   void _expireRecovery() {
     if (!mounted) return;
     _retry?.cancel();
@@ -182,9 +203,16 @@ class RemoteScreenState extends State<RemoteScreen>
     unawaited(_viewer?.stop());
     _viewer = null;
     _clipboard?.close();
-    _set(RemotePhase.failed, ReconnectWindow.timeout);
+    _set(
+      RemotePhase.failed,
+      _first
+          ? _recovery.detail ?? ReconnectWindow.firstTimeout
+          : ReconnectWindow.timeout,
+    );
   }
   Timer? _bitrateRetry;
+  final _startupCodec = StartupVideoCodec();
+  final _decodeNotice = DecodeNotice();
   late final _statsTracker = RemoteStatsTracker(
     update: (transform) {
       if (mounted) _stat(transform);
@@ -325,6 +353,7 @@ class RemoteScreenState extends State<RemoteScreen>
   @override
   void initState() {
     super.initState();
+    _edgeTicker = createTicker(_edgeTick);
     WidgetsBinding.instance.addObserver(this);
     // Nothing is offered until the host says what it supports.
     widget.security?.send = _sendSession;
@@ -519,6 +548,8 @@ class RemoteScreenState extends State<RemoteScreen>
     widget.streamStalls?.beginConnection();
     _control = false;
     _bitrateRetry?.cancel();
+    _startupCodec.cancel();
+    _decodeNotice.dismiss();
     _bitrateChange = null;
     _confirmedBitrate = null;
     _restoreBitratePending = false;
@@ -531,6 +562,10 @@ class RemoteScreenState extends State<RemoteScreen>
     widget.security?.startConnection();
     final t = widget.target;
     try {
+      unawaited(_decodeNotice.load().then((_) => _checkSoftwareDecode()));
+      unawaited(_startupCodec.load().then((_) {
+        if (mounted) _restorePreferredQuality();
+      }));
       final viewer = await ORRemoteViewer.start(
         server: t.server,
         token: t.token,
@@ -543,6 +578,7 @@ class RemoteScreenState extends State<RemoteScreen>
         mode: t.mode,
         relayOnly: t.relayOnly,
         observeStreamHealth: widget.streamStalls != null,
+        softwareDecode: await VideoChoice.softwareDecode(),
         allowNativeVideo:
             defaultTargetPlatform == TargetPlatform.macOS ||
             defaultTargetPlatform == TargetPlatform.windows,
@@ -626,6 +662,10 @@ class RemoteScreenState extends State<RemoteScreen>
         return;
       }
     }
+    if (_startupCodec.take(stats) case final String codec) {
+      _startupCodec.sent(_requestVideoCodec(codec));
+      return;
+    }
     if (_restoreBitratePending) {
       _restoreBitratePending = false;
       if (widget.preferredBitrate case final int bitrate) {
@@ -675,6 +715,17 @@ class RemoteScreenState extends State<RemoteScreen>
     _stat((s) => s.copyWith(bitrate: () => bitrate == null ? null : requested));
   }
 
+  void _useH264() {
+    if (mounted) setVideoCodec('h264');
+  }
+
+  void _checkSoftwareDecode() {
+    if (!mounted) return;
+    if (widget.stats?.value case final stats?) {
+      _decodeNotice.softwareH265(context, stats, _useH264);
+    }
+  }
+
   void setVideoCodec(String preference) {
     final viewer = _viewer;
     final stats = widget.stats?.value;
@@ -684,15 +735,23 @@ class RemoteScreenState extends State<RemoteScreen>
         !stats.canSelectCodec(preference)) {
       return;
     }
+    _startupCodec.cancel();
+    _decodeNotice.dismiss();
     _releaseKeys();
     AppLogger.log('setting_change', {
       'setting': 'codec',
       'codec': codecSettings.contains(preference) ? preference : 'unknown',
     });
     _colorChange = stats.usesColorStream || isColorPreference(preference);
+    _requestVideoCodec(preference);
+  }
+
+  String _requestVideoCodec(String preference) {
+    final id = _changeIds.next();
     _stat((s) => s.copyWith(codecPending: true));
     widget.streamStalls?.settingsChanged();
-    viewer.setVideoCodec(_changeIds.next(), preference);
+    _viewer!.setVideoCodec(id, preference);
+    return id;
   }
 
   /// Switches the remote screen's resolution.
@@ -822,7 +881,10 @@ class RemoteScreenState extends State<RemoteScreen>
               .applyCodecEvent(e)
               .copyWith(clearLocalFrameStats: e['kind'] != 'codec-options'),
         );
-        if (e['kind'] == 'codec-error') {
+        final retrying = _startupCodec.retry(e, () {
+          if (mounted) _restorePreferredQuality();
+        });
+        if (e['kind'] == 'codec-error' && !retrying) {
           showSessionHint(
             context,
             _colorChange || e['id'] == 'color-fallback'
@@ -832,6 +894,7 @@ class RemoteScreenState extends State<RemoteScreen>
           );
         }
         if (e['kind'] != 'codec-options') _colorChange = false;
+        _checkSoftwareDecode();
       case 'linux-render-rate':
         _stat((s) => s.copyWith(renderRates: (
           decode: (e['decodeFps'] as num).toDouble(),
@@ -839,6 +902,11 @@ class RemoteScreenState extends State<RemoteScreen>
         )));
       case 'decoder':
         _stat((s) => s.copyWith(decoder: e['decoder'] as String?));
+        _checkSoftwareDecode();
+      case 'decode-failed':
+        if (widget.stats?.value case final stats?) {
+          _decodeNotice.failed(context, stats, _useH264);
+        }
       case 'frame-stats':
         _statsTracker.applyHostFrameStats(
           e,
@@ -855,7 +923,7 @@ class RemoteScreenState extends State<RemoteScreen>
         _stat((s) => applyCaptureStateEvent(s, e));
       case 'mode-error':
         _stat((s) => s.copyWith(pending: false));
-        final error = e['error'] as String? ?? S.of(context).remoteFailed;
+        final error = S.of(context).reason(e['error'] as String?) ?? S.of(context).remoteFailed;
         showSessionHint(context, error, kind: SessionHintKind.error);
       case 'session-state':
         final state = e['session'];
@@ -887,7 +955,7 @@ class RemoteScreenState extends State<RemoteScreen>
             });
           } else {
             _formatRetries = 0;
-            showSessionHint(context, error ?? S.of(context).remoteFailed, kind: SessionHintKind.error);
+            showSessionHint(context, S.of(context).reason(error) ?? S.of(context).remoteFailed, kind: SessionHintKind.error);
           }
         }
       case 'quality-applied':
@@ -917,7 +985,7 @@ class RemoteScreenState extends State<RemoteScreen>
           case 'waiting':
             if (!_recovery.active) _set(RemotePhase.waiting);
           case 'recovering':
-            _recovery.begin(_expireRecovery);
+            _recovery.begin(_expireRecovery, first: _first);
             _stat((s) => resetStatsForRecovery(_statsTracker, s));
             _set(RemotePhase.switching);
           case 'connected' when _video != null:
@@ -932,6 +1000,7 @@ class RemoteScreenState extends State<RemoteScreen>
         _set(_recovery.active ? RemotePhase.switching : RemotePhase.connecting);
       case 'video-size':
         final wasRecovering = _recovery.active;
+        _connectedOnce = true;
         _recovery.end();
         _recovery.detail = null;
         Size? parsedSize;
@@ -955,13 +1024,14 @@ class RemoteScreenState extends State<RemoteScreen>
         }
         widget.remoteWindows?.mainFrameReady();
       case 'error':
+        _decodeNotice.dismiss();
         _clipboard?.close();
         final codeError = widget.target.isAssist
             ? assistCodeError(context, e)
             : null;
         final message = codeError ?? e['error'] as String? ?? '连接失败';
         if (!widget.target.isAssist && _recovery.retry(e)) {
-          _recovery.begin(_expireRecovery);
+          _recovery.begin(_expireRecovery, first: _first);
           _recovery.detail = e['error'] as String?;
           _restart(delay: _recovery.next(immediate: e['errorCode'] == 'session_rejoin'));
           return;
@@ -979,6 +1049,7 @@ class RemoteScreenState extends State<RemoteScreen>
         _set(RemotePhase.failed, message);
         if (codeError != null) widget.onAssistCodeError?.call(codeError);
       case 'ended':
+        _decodeNotice.dismiss();
         _recovery.end();
         _awdlNotice.close();
         _remoteCursor = null;
@@ -1000,7 +1071,8 @@ class RemoteScreenState extends State<RemoteScreen>
     switch (e['kind']) {
       case 'quality-ready' || 'video-applied' || 'video-error' ||
           'display-list' || 'display-confirmed' || 'display-error' ||
-          'mode-applied' || 'mode-error' || 'codec-applied' || 'codec-error' ||
+          'mode-applied' || 'mode-error' ||
+          'codec-options' || 'codec-applied' || 'codec-error' ||
           'quality-applied' || 'quality-error':
         _restorePreferredQuality();
     }
@@ -1012,6 +1084,7 @@ class RemoteScreenState extends State<RemoteScreen>
       return;
     }
     _initialFocusDone = false;
+    _connectedOnce = false;
     _error = null;
     _recovery.end();
     _recovery.detail = null;
@@ -1089,6 +1162,8 @@ class RemoteScreenState extends State<RemoteScreen>
     if (widget.displays?.send == _sendDisplay) widget.displays?.send = null;
     _retry?.cancel();
     _bitrateRetry?.cancel();
+    _startupCodec.cancel();
+    _decodeNotice.dismiss();
     _clipboardNoticeTimer?.cancel();
     _clipboard?.close();
     unawaited(_events?.cancel());
@@ -1103,6 +1178,7 @@ class RemoteScreenState extends State<RemoteScreen>
       });
     }
     _focus.dispose();
+    _edgeTicker.dispose();
     super.dispose();
   }
 
@@ -1137,6 +1213,7 @@ class RemoteScreenState extends State<RemoteScreen>
         viewer: viewer,
         visible: !widget.hideWindowsHdr && widget.remoteWindows?.mainPaused != true,
         exclusions: [...widget.windowsHdrExclusions, _clipboardOverlay],
+        clip: _showsActualSize ? _area : null,
         child: texture,
       ),
       _ => texture,
@@ -1176,7 +1253,9 @@ class RemoteScreenState extends State<RemoteScreen>
                       ? _remoteMouseCursor
                       : SystemMouseCursors.none)
                   : MouseCursor.defer,
+              onExit: (_) => _stopEdgeScroll(),
               child: Stack(
+                key: _area,
                 children: [
                   Positioned.fromRect(
                     rect: picture,

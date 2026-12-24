@@ -465,7 +465,7 @@ Future<void> showDisconnectDialog(BuildContext context, MockDevice device) async
           } on ORClientFailure catch (e) {
             setState(() {
               busy = false;
-              error = e.message ?? s.operationFailed;
+              error = s.reason(e.message) ?? s.operationFailed;
             });
           }
         }
@@ -520,7 +520,7 @@ Future<void> showTakeOverDialog(BuildContext context, MockDevice device, {requir
           } on ORClientFailure catch (e) {
             setState(() {
               busy = false;
-              error = e.message ?? s.operationFailed;
+              error = s.reason(e.message) ?? s.operationFailed;
             });
           }
         }

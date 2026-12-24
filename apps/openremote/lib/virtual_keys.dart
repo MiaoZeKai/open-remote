@@ -97,6 +97,7 @@ class VKControl {
     required this.cx,
     required this.cy,
     this.scale = 1,
+    this.speed = 1,
     this.inputs = const [],
     this.trigger = VKTrigger.hold,
     this.dpad = VKDpad.wasd,
@@ -110,6 +111,9 @@ class VKControl {
   /// Center, as a fraction of the area the controls float over.
   final double cx, cy;
   final double scale;
+
+  /// Scroll speed of a [VKType.wheel], shared by both orientations.
+  final double speed;
   final List<String> inputs;
   final VKTrigger trigger;
   final VKDpad dpad;
@@ -141,6 +145,7 @@ class VKControl {
       : edited.copyWith(portrait: this.portrait);
 
   static const minScale = 0.6, maxScale = 2.0;
+  static const minSpeed = 0.5, maxSpeed = 3.0;
 
   /// Size at scale 1, in logical pixels.
   ({double width, double height}) get baseSize => switch (type) {
@@ -161,6 +166,7 @@ class VKControl {
     double? cx,
     double? cy,
     double? scale,
+    double? speed,
     List<String>? inputs,
     VKTrigger? trigger,
     VKDpad? dpad,
@@ -173,6 +179,7 @@ class VKControl {
     cx: cx ?? this.cx,
     cy: cy ?? this.cy,
     scale: scale ?? this.scale,
+    speed: speed ?? this.speed,
     inputs: inputs ?? this.inputs,
     trigger: trigger ?? this.trigger,
     dpad: dpad ?? this.dpad,
@@ -186,6 +193,7 @@ class VKControl {
     'cx': _round(cx),
     'cy': _round(cy),
     if (scale != 1) 'scale': _round(scale),
+    if (type == VKType.wheel && speed != 1) 'speed': _round(speed),
     if (inputs.isNotEmpty) 'inputs': inputs,
     if (trigger != VKTrigger.hold) 'trigger': trigger.name,
     if (type == VKType.dpad) 'dpad': dpad.name,
@@ -207,7 +215,7 @@ class VKControl {
     }
     final inputs = List<String>.unmodifiable(rawInputs.cast<String>());
     if (!vkInputsValid(type, inputs)) return null;
-    final scale = raw['scale'];
+    final scale = raw['scale'], speed = raw['speed'];
     final label = raw['label'];
     return VKControl(
       id: id,
@@ -216,6 +224,9 @@ class VKControl {
       cy: cy.toDouble(),
       scale: scale is num && scale.isFinite
           ? scale.toDouble().clamp(minScale, maxScale)
+          : 1,
+      speed: speed is num && speed.isFinite
+          ? speed.toDouble().clamp(minSpeed, maxSpeed)
           : 1,
       inputs: inputs,
       trigger: _enum(VKTrigger.values, raw['trigger']) ?? VKTrigger.hold,

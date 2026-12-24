@@ -4,10 +4,12 @@
 // Third-party materials retain their own licenses. See THIRD_PARTY.md.
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:openremote_app/strings.dart';
 import 'package:openremote_app/pages/session/reconnect.dart';
 import 'package:openremote_app/pages/session/remote_stats_tracker.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('host failures read as words and keep the raw text for details', () {
     for (final (raw, shown) in const [
       ('No interactive desktop is available', '被控端没有可用的桌面，请先在电脑上登录'),
@@ -45,6 +47,33 @@ void main() {
     window.begin(() {});
     addTearDown(window.end);
     expect(window.retry(event), isTrue);
+  });
+
+  test('LAN failures are final at first and retried while reconnecting', () {
+    const codes = ['lan_unreachable', 'lan_no_answer', 'incoming_session'];
+    final window = ReconnectWindow();
+    for (final code in [...codes, 'declined']) {
+      expect(window.retry({'errorCode': code, 'error': 'x'}), isFalse);
+    }
+    window.begin(() {});
+    addTearDown(window.end);
+    for (final code in codes) {
+      expect(window.retry({'errorCode': code, 'error': 'x'}), isTrue);
+    }
+    expect(window.retry({'errorCode': 'declined', 'error': 'x'}), isFalse);
+  });
+
+  test('a failure says what happened, then why', () {
+    final s = S.ofSystem;
+    ({String title, String? reason}) failure(String? error, {bool connected = false, bool ended = false}) =>
+        connectionFailure(s, device: 'PC', connected: connected, ended: ended, error: error);
+    expect(failure('设备不存在或已离线').title, s.cannotConnectTo('PC'));
+    expect(failure('设备不存在或已离线').reason, s.reason('设备不在线，请确认它已开机并打开 OpenRemote'));
+    expect(failure('连接失败'), (title: s.cannotConnectTo('PC'), reason: null));
+    expect(failure(ReconnectWindow.timeout, connected: true).title, s.connectionLost);
+    expect(failure(null, connected: true, ended: true), (title: s.remoteEnded, reason: null));
+    expect(signInExpired('无法连接服务器：账号登录已失效'), isTrue);
+    expect(signInExpired(null), isFalse);
   });
 
   test('an end with a reason is never retried', () {

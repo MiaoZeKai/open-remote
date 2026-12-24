@@ -318,6 +318,41 @@ String videoCodecLabel(String? value, S s) => switch (value) {
   _ => s.auto,
 };
 
+/// A "codec:way" choice, such as "h264:software", or a plain codec.
+(String codec, String? way) splitVideoChoice(String choice) {
+  final colon = choice.indexOf(':');
+  return colon < 0 ? (choice, null) : (choice.substring(0, colon), choice.substring(colon + 1));
+}
+
+bool isVideoChoice(Object? choice) => choice is String && videoCodecChoices.contains(splitVideoChoice(choice).$1);
+
+/// Full name of an encoder choice, for telling them apart while debugging.
+String videoEncoderLabel(String choice, S s) {
+  final (codec, backend) = splitVideoChoice(choice);
+  final name = videoCodecLabel(codec, s);
+  return switch (backend) {
+    null => name,
+    'software' => '$name ${s.softwareEncoding}',
+    'amf' => '$name ${s.hardwareEncoding('AMF')}',
+    'ffmpeg-amf' => '$name ${s.hardwareEncoding('AMF · FFmpeg')}',
+    'ffmpeg-nvenc' => '$name ${s.hardwareEncoding('NVENC · FFmpeg')}',
+    'ffmpeg-qsv' => '$name ${s.hardwareEncoding('QSV · FFmpeg')}',
+    // AV1 has no second way to encode.
+    'mft' when codec != 'av1' => '$name ${s.hardwareEncoding(s.systemEncoder)}',
+    _ => '$name ${s.hardwareEncoding(null)}',
+  };
+}
+
+String videoDecoderLabel(String choice, S s) {
+  final (codec, way) = splitVideoChoice(choice);
+  final name = videoCodecLabel(codec, s);
+  return switch (way) {
+    null => name,
+    'software' => '$name ${s.softwareDecoding}',
+    _ => '$name ${s.hardwareDecoding}',
+  };
+}
+
 /// Live numbers and settings of a session, for the network popover and the
 /// control centre. Null until known.
 @immutable
@@ -351,6 +386,8 @@ class RemoteStats {
     this.codec,
     this.codecPreference = 'auto',
     this.codecOptions = const {},
+    this.softwareCodecs = const {},
+    this.codecEncoders = const {},
     this.codecPending = false,
     this.sdrColor = 'normal',
     this.captureMs,
@@ -469,6 +506,12 @@ class RemoteStats {
   final String? codec;
   final String codecPreference;
   final Map<String, bool> codecOptions;
+
+  /// The offered codecs this device decodes on the CPU.
+  final Set<String> softwareCodecs;
+
+  /// The remote's encoder backends for each codec; empty for older hosts.
+  final Map<String, List<String>> codecEncoders;
   final bool codecPending;
   final String sdrColor;
 
@@ -486,14 +529,35 @@ class RemoteStats {
       codecOptions.isNotEmpty &&
       (preference == 'auto' ||
           preference == 'normal' ||
-          codecOptions.containsKey(preference));
+          _offered(preference));
+
+  bool _offered(String preference) {
+    final (codec, backend) = splitVideoChoice(preference);
+    return codecOptions.containsKey(codec) &&
+        (backend == null || (codecEncoders[codec]?.contains(backend) ?? false));
+  }
+
+  /// What the codec menu lists: every way the remote can encode, or for older
+  /// hosts the known codecs.
+  List<String> get codecMenuChoices => codecEncoders.isEmpty
+      ? videoCodecChoices
+      : [
+          'auto',
+          for (final codec in videoCodecChoices) ...[
+            // Alone when chosen without an encoder: that part is automatic.
+            if (codecOptions.containsKey(codec) &&
+                (codecPreference == codec || (codecEncoders[codec] ?? const []).isEmpty))
+              codec,
+            for (final backend in codecEncoders[codec] ?? const <String>[]) '$codec:$backend',
+          ],
+        ];
 
   /// The remote offered codecs and [preference] is not one of them.
   bool codecUnsupported(String preference) =>
       codecOptions.isNotEmpty &&
       preference != 'auto' &&
       preference != 'normal' &&
-      !codecOptions.containsKey(preference);
+      !_offered(preference);
 
   RemoteStats applyCodecEvent(Map<String, Object?> event) {
     final options = event['codecs'];
@@ -517,14 +581,28 @@ class RemoteStats {
           ? active
           : null,
       codecPreference:
-          preference is String && videoCodecChoices.contains(preference)
-          ? preference
+          isVideoChoice(preference)
+          ? preference as String
           : null,
       codecOptions: options is List
           ? Map.unmodifiable({
               for (final item in options)
                 if (item is Map && _selectableStreams.contains(item['codec']))
                   item['codec'] as String: item['hardware'] == true,
+            })
+          : null,
+      softwareCodecs: options is List
+          ? Set.unmodifiable({
+              for (final item in options)
+                if (item is Map && item['softwareDecode'] == true && _selectableStreams.contains(item['codec']))
+                  item['codec'] as String,
+            })
+          : null,
+      codecEncoders: options is List
+          ? Map.unmodifiable({
+              for (final item in options)
+                if (item is Map && item['encoders'] is List && videoCodecChoices.contains(item['codec']))
+                  item['codec'] as String: (item['encoders'] as List).whereType<String>().toList(),
             })
           : null,
       codecPending: event['kind'] == 'codec-options' ? null : false,
@@ -603,6 +681,8 @@ class RemoteStats {
     String? codec,
     String? codecPreference,
     Map<String, bool>? codecOptions,
+    Set<String>? softwareCodecs,
+    Map<String, List<String>>? codecEncoders,
     bool? codecPending,
     String? sdrColor,
     bool clearDecoder = false,
@@ -661,6 +741,8 @@ class RemoteStats {
     codec: codec ?? this.codec,
     codecPreference: codecPreference ?? this.codecPreference,
     codecOptions: codecOptions ?? this.codecOptions,
+    softwareCodecs: softwareCodecs ?? this.softwareCodecs,
+    codecEncoders: codecEncoders ?? this.codecEncoders,
     codecPending: codecPending ?? this.codecPending,
     sdrColor: sdrColor ?? this.sdrColor,
     modes: modes ?? this.modes,

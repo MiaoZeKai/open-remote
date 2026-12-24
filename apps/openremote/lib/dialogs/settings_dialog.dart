@@ -16,11 +16,13 @@ import '../logging/export_tile.dart';
 import '../assist_dialogs.dart';
 import '../ctl/cli_installer.dart';
 import '../file_transfer/transfer_locations.dart';
+import '../lan_ui.dart' show LanPublicRow;
 import '../macos_app.dart';
 import '../pages/keyboard_settings.dart';
 import '../pages/login.dart';
 import '../pages/macos_general_settings.dart';
 import '../pages/settings.dart';
+import '../pages/video_settings.dart';
 import '../pages/windows_general_settings.dart';
 import '../permissions.dart';
 import '../state.dart';
@@ -273,9 +275,19 @@ class _SettingsTabContent extends StatelessWidget {
       if (!kIsWeb) const ExportTile(),
       if (CliInstaller.supported) const CliToolRow(),
     ];
-    if (MacApp.supported) return MacGeneralSettings(extraRows: extra);
-    if (CloseToTray.supported) return DesktopGeneralSettings(extraRows: extra);
-    return ORListGroup(children: extra);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (MacApp.supported)
+          MacGeneralSettings(extraRows: extra)
+        else if (CloseToTray.supported)
+          DesktopGeneralSettings(extraRows: extra)
+        else
+          ORListGroup(children: extra),
+        const VideoSettings(),
+      ],
+    );
   }
 
   @override
@@ -301,6 +313,7 @@ class _SettingsTabContent extends StatelessWidget {
                     onChanged: g.lan.setVisible,
                   ),
                 ),
+              if (g.supportsLan && g.lan.port > 0) LanPublicRow(g.lan),
               if (g.loggedIn || !g.supportsLan) ORListRow(
                 title: s.accessPassword,
                 subtitle: assist == null

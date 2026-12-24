@@ -184,15 +184,24 @@ class ReleaseUpdates extends ChangeNotifier {
            installer ?? ReleaseInstaller(platform ?? defaultTargetPlatform),
        _retryDelay = retryDelay ?? Future<void>.delayed,
        _openExternalUrl = openExternalUrl ?? _launchExternalUrl,
-       _customBaseUri = _parseCustomBaseUri(updateBaseUrl);
+       _customBaseUri = _parseCustomBaseUri(updateBaseUrl),
+       _rejectedSource =
+           updateBaseUrl.trim().isNotEmpty &&
+           _parseCustomBaseUri(updateBaseUrl) == null;
 
+  // Packages and their checksums come from the same source, so plain HTTP would
+  // let anyone on the network replace both. Loopback is for tests.
   static Uri? _parseCustomBaseUri(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
     final parsed = Uri.tryParse(trimmed);
     if (parsed == null ||
-        (parsed.scheme != 'http' && parsed.scheme != 'https') ||
-        parsed.host.isEmpty) {
+        parsed.host.isEmpty ||
+        (parsed.scheme != 'https' &&
+            !(parsed.scheme == 'http' &&
+                const {'127.0.0.1', '::1', 'localhost'}.contains(
+                  parsed.host,
+                )))) {
       return null;
     }
     final normalizedPath = parsed.path.endsWith('/')
@@ -234,6 +243,7 @@ class ReleaseUpdates extends ChangeNotifier {
   final Future<bool> Function(Uri) _openExternalUrl;
   final bool includePreviews;
   final Uri? _customBaseUri;
+  final bool _rejectedSource;
   Timer? _timer;
   bool _polling = false;
   int _checkFailures = 0;
@@ -370,6 +380,10 @@ class ReleaseUpdates extends ChangeNotifier {
     status = UpdateStatus.checking;
     notifyListeners();
     try {
+      if (_rejectedSource) {
+        // Never fall back to another source than the one this build names.
+        throw StateError('OPENREMOTE_UPDATE_BASE_URL must be an HTTPS URL');
+      }
       if (isLinux) {
         _linuxAutoInstall = await _installer.canInstallLinuxDeb();
         if (_disposed) return;

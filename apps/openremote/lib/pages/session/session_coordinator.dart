@@ -67,7 +67,7 @@ class SessionCoordinator extends ChangeNotifier {
     );
     streamStalls = StreamStallMonitor(foreground: foreground ?? () => true);
 
-    multiScreen.device = deviceName.trim().isEmpty ? '远程设备' : deviceName;
+    multiScreen.device = deviceName.trim().isEmpty ? S.ofSystem.remoteDevice : deviceName;
     multiScreen.deviceKey = preferences.windowKey;
     multiScreen.saveLayout = (value) => preferences.write('displayWindows', value);
     multiScreen.onScreenStats = (slot, streamStats) {
@@ -189,6 +189,9 @@ class SessionCoordinator extends ChangeNotifier {
 
   bool _localCursor = true;
   bool get localCursor => _localCursor;
+
+  bool _actualSize = false;
+  bool get actualSize => _actualSize;
 
   bool _playSound = true;
   bool get playSound => _playSound;
@@ -329,6 +332,7 @@ class SessionCoordinator extends ChangeNotifier {
         preferences.read<bool>('localCursor', legacyKey: _cursorLegacyKey) ?? _localCursor;
     _showNetworkOverlay =
         preferences.read<bool>('showNetwork', legacyKey: _networkLegacyKey) ?? _showNetworkOverlay;
+    _actualSize = preferences.read<bool>('actualSize') ?? _actualSize;
     _playSound = preferences.read<bool>('playSound') ?? _playSound;
     _lastNonZeroVolume =
         preferences.read<int>('lastNonZeroVolume')?.clamp(1, 100) ?? _lastNonZeroVolume;
@@ -421,6 +425,13 @@ class SessionCoordinator extends ChangeNotifier {
   void setLocalCursor(bool local) {
     _localCursor = local;
     preferences.write('localCursor', local, legacyKey: _cursorLegacyKey);
+    onMenuCloseRequested?.call();
+    _publishStates();
+  }
+
+  void setActualSize(bool on) {
+    _actualSize = on;
+    preferences.write('actualSize', on);
     onMenuCloseRequested?.call();
     _publishStates();
   }
@@ -729,8 +740,8 @@ class SessionCoordinator extends ChangeNotifier {
       final tile = multiScreen.tiles.where((t) => t.slot == slot).firstOrNull;
       final displayId = tile?.id;
       final label = displayId != null
-          ? (multiScreen.labels[displayId] ?? '屏幕 ${slot + 1}')
-          : '屏幕 ${slot + 1}';
+          ? (multiScreen.labels[displayId] ?? S.ofSystem.screenNumber(slot + 1))
+          : S.ofSystem.screenNumber(slot + 1);
       final stream = streamStatsFor(viewportId);
       return WindowViewportState(
         viewportId: viewportId,
@@ -792,6 +803,8 @@ class SessionCoordinator extends ChangeNotifier {
         if (wantView != viewOnly) toggleViewMode();
       case 'cmd.setLocalCursor':
         setLocalCursor(command.args['local'] != false);
+      case 'cmd.setActualSize':
+        setActualSize(command.args['on'] == true);
       case 'cmd.toggleSendShortcuts':
         toggleSendShortcuts();
       case 'cmd.openShortcutSettings':
@@ -1032,6 +1045,7 @@ class SessionCoordinator extends ChangeNotifier {
           MicInputItem(uid: item.uid, name: item.name),
       ]),
       localCursor: _localCursor,
+      actualSize: _actualSize,
       sendShortcuts: sendShortcuts && !viewOnly,
       nextDisplayShortcut: nextShortcut,
       viewModeShortcut: viewShortcut,

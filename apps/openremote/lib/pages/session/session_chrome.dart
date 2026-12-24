@@ -255,6 +255,7 @@ class SessionConnectingCover extends StatelessWidget {
     required this.wallpaper,
     required this.seed,
     required this.label,
+    this.reason,
     this.busy = true,
     this.progress,
     this.action,
@@ -262,6 +263,9 @@ class SessionConnectingCover extends StatelessWidget {
   final Uint8List? wallpaper;
   final int seed;
   final String label;
+
+  /// Under [label] once it failed.
+  final String? reason;
 
   /// Spinner while connecting; a message (and [action]) once it failed.
   final bool busy;
@@ -329,8 +333,19 @@ class SessionConnectingCover extends StatelessWidget {
                     Text(
                       label,
                       textAlign: TextAlign.center,
-                      style: context.or.text.label.copyWith(color: c.textPrimary),
+                      style: (reason == null
+                              ? context.or.text.label
+                              : context.or.text.bodyStrong)
+                          .copyWith(color: c.textPrimary),
                     ),
+                  if (reason case final reason?) ...[
+                    const SizedBox(height: ORSpace.xs),
+                    Text(
+                      reason,
+                      textAlign: TextAlign.center,
+                      style: context.or.text.label.copyWith(color: c.textSecondary),
+                    ),
+                  ],
                   if (progress case final percent?) ...[
                     const SizedBox(height: ORSpace.md),
                     LinearProgressIndicator(value: percent.clamp(0, 100) / 100),

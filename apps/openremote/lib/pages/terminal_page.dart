@@ -22,6 +22,7 @@ import 'package:openremote_native/openremote_native.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../file_transfer/files_process.dart';
+import '../strings.dart';
 import 'session/remote_models.dart';
 import 'terminal_sessions.dart';
 import 'terminal_workspace.dart';
@@ -634,15 +635,17 @@ class _TerminalPageState extends State<TerminalPage>
           await Clipboard.setData(ClipboardData(text: data['text'] as String));
         case 'clipboard':
           final value = utf8.decode(base64Decode(data['data'] as String));
-          if (await _confirm('允许远端写入剪贴板？', value) && epoch == _epoch) {
+          if (await _confirm(S.of(context).termClipboardTitle, value) &&
+              epoch == _epoch) {
             await Clipboard.setData(ClipboardData(text: value));
           }
         case 'paste':
           if (!_sessions.writable) return;
           final value = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
           if (value == null || value.isEmpty || value.length > 65536) return;
+          if (!mounted) return;
           if (value.contains(RegExp(r'[\r\n\x1b]')) &&
-              !await _confirm('粘贴可能执行多条命令', value)) {
+              !await _confirm(S.of(context).termPasteWarning, value)) {
             return;
           }
           if (epoch == _epoch &&
@@ -654,7 +657,7 @@ class _TerminalPageState extends State<TerminalPage>
           final url = Uri.tryParse(data['url'] as String);
           if (url != null &&
               {'http', 'https'}.contains(url.scheme) &&
-              await _confirm('打开外部链接？', url.toString())) {
+              await _confirm(S.of(context).termLinkTitle, url.toString())) {
             await launchUrl(url, mode: LaunchMode.externalApplication);
           }
       }
@@ -673,10 +676,10 @@ class _TerminalPageState extends State<TerminalPage>
         final errorView = OREmptyState(
           icon: AppIcons.error,
           title: Platform.isWindows
-              ? '终端加载失败，请检查 Microsoft Edge WebView2 运行时'
-              : '无法加载终端资源',
+              ? S.of(context).termWebViewMissing
+              : S.of(context).termLoadFailed,
           action: ORButton(
-            label: '重试',
+            label: S.of(context).retry,
             onPressed: () => setState(_loadResources),
           ),
         );
@@ -689,7 +692,7 @@ class _TerminalPageState extends State<TerminalPage>
                   onBack: widget.desktop
                       ? null
                       : () => Navigator.maybePop(context),
-                  backTooltip: '返回设备',
+                  backTooltip: S.of(context).termBackToDevice,
                   actions: [
                     if (widget.desktop && ORWindowChrome.captionButtons)
                       const ORWindowCaptionButtons(),

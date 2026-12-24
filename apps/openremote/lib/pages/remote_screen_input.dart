@@ -95,9 +95,84 @@ extension _RemoteScreenInput on RemoteScreenState {
     }
   }
 
+  bool get _showsActualSize => widget.actualSize && _screens == null && _tile == null;
+
+  /// The remote desktop's own size: the stream may be smaller for a while on
+  /// a slow network, and that must not shrink the desktop.
+  Size _actualPixels(Size video) {
+    final stats = widget.stats?.value;
+    final desktop = stats == null ? null : widget.displays?.desktopSize(stats);
+    if (desktop == null || desktop.isEmpty || desktop.width <= video.width + 2) return video;
+    final ratio = desktop.aspectRatio / video.aspectRatio;
+    return ratio > .99 && ratio < 1.01 ? desktop : video;
+  }
+
+  Rect _actualPicture(Size video, Size box) {
+    final density = View.of(context).devicePixelRatio;
+    final size = _actualPixels(video);
+    double place(double length, double room, double corner) => length <= room
+        ? ((room - length) / 2).roundToDouble()
+        : corner.clamp((room - length).floorToDouble(), 0).roundToDouble();
+    return Rect.fromLTWH(
+      place(size.width, box.width * density, _corner.dx) / density,
+      place(size.height, box.height * density, _corner.dy) / density,
+      size.width / density,
+      size.height / density,
+    );
+  }
+
+  /// How fast the picture moves for the pointer's place, from -1 to 1.
+  Offset get _edgePull {
+    const zone = 40.0;
+    double pull(double at, double length) =>
+        ((zone - at) / zone).clamp(0.0, 1.0) - ((at - length + zone) / zone).clamp(0.0, 1.0);
+    return Offset(pull(_last.dx, _box.width), pull(_last.dy, _box.height));
+  }
+
+  void _edgeScroll(PointerEvent e) {
+    _last = e.localPosition;
+    if (!_showsActualSize || _video == null || widget.remoteWindows?.mainPaused == true) {
+      return _stopEdgeScroll();
+    }
+    if (_edgePull == Offset.zero) {
+      _edgeArmed = true;
+      _edgeTicker.stop();
+    } else if (_edgeArmed && !_edgeTicker.isActive) {
+      _edgeTicked = Duration.zero;
+      unawaited(_edgeTicker.start());
+    }
+  }
+
+  void _stopEdgeScroll() {
+    _edgeArmed = false;
+    _edgeTicker.stop();
+  }
+
+  void _edgeTick(Duration elapsed) {
+    final seconds = (elapsed - _edgeTicked).inMicroseconds / 1e6;
+    _edgeTicked = elapsed;
+    if (!_showsActualSize) return _stopEdgeScroll();
+    final density = View.of(context).devicePixelRatio;
+    final before = _picture(_box);
+    final room = _box * density;
+    final next = _corner + _edgePull * (1500 * density * seconds);
+    _corner = Offset(
+      next.dx.clamp(math.min(0.0, (room.width - before.width * density).floorToDouble()), 0.0),
+      next.dy.clamp(math.min(0.0, (room.height - before.height * density).floorToDouble()), 0.0),
+    );
+    if (_picture(_box) == before) return;
+    _setState(() {});
+    // The pointer now rests on another part of the remote desktop.
+    if (_viewer != null && _canUsePointer) {
+      final position = _pointerCoordinates(_last);
+      if (position != null) _viewer!.input({'kind': 'move', ...position});
+    }
+  }
+
   Rect _picture(Size box) {
     final v = _held?.pictureSize ?? widget.multiScreen?.merged?.bounds.size ?? widget.multiScreen?.mainTile?.bounds.size ?? _video;
     if (v == null || v.isEmpty) return Offset.zero & box;
+    if (_showsActualSize) return _actualPicture(v, box);
     final scale = (box.width / v.width) < (box.height / v.height)
         ? box.width / v.width
         : box.height / v.height;
@@ -154,6 +229,7 @@ extension _RemoteScreenInput on RemoteScreenState {
       _video != null;
 
   void _pointer(PointerEvent e) {
+    _edgeScroll(e);
     final viewer = _viewer;
     if (viewer == null || !_canUsePointer) return;
     _last = e.localPosition;

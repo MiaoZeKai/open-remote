@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:openremote_app/strings.dart';
 import 'package:openremote_app/ctl/ctl_service.dart';
 import 'package:openremote_app/file_transfer/file_transfer_service.dart';
 import 'package:openremote_app/file_transfer/mobile_files_page.dart';
@@ -313,8 +314,9 @@ void main() {
     expect(state.devices.first.name, 'Account name');
     expect(find.text('仅局域网'), findsOneWidget);
     expect(find.text('远程协助'), findsOneWidget);
-    expect(state.showLanBadge(a.id), isFalse);
-    expect(state.showLanBadge(b.id), isTrue);
+    final s = S.of(tester.element(find.byType(DeviceListPage)));
+    expect(state.lanMark(s, a.id), '局域网');
+    expect(state.lanMark(s, b.id), '仅局域网');
     final mixedRows = await ctl.run('devices', {}) as List;
     expect(mixedRows.first['paired'], isTrue);
     expect(mixedRows.first['accountDevice'], isTrue);
@@ -327,6 +329,7 @@ void main() {
     expect(state.useLan(a.id), isTrue);
     await expectLater(state.takeOver(state.devices.first), throwsA(isA<ORClientFailure>()));
     a.trusted = false;
+    expect(state.lanMark(s, a.id), isNull);
     expect(state.sessionUnavailable(state.devices.first), isTrue);
     expect(remoteTargetFor(state,state.devices.first)!.isLan, isFalse);
     a.trusted = true;

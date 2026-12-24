@@ -101,6 +101,9 @@ void main() {
           AppScope(
             state: state,
             child: MaterialApp(
+  locale: const Locale('zh'),
+  supportedLocales: const [Locale('zh')],
+  localizationsDelegates: GlobalMaterialLocalizations.delegates,
               theme: ORTheme.build(brightness: Brightness.light),
               home: DeviceInfoPage(device: mockDevices.first),
             ),
@@ -183,6 +186,9 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+  locale: const Locale('zh'),
+  supportedLocales: const [Locale('zh')],
+  localizationsDelegates: GlobalMaterialLocalizations.delegates,
           theme: ORTheme.build(brightness: Brightness.light),
           home: TerminalWorkspace(
             sessions: sessions,
@@ -225,7 +231,7 @@ void main() {
               starts.add(Map<Object?, Object?>.from(args!));
               return {'id': 'v-${starts.length}', 'textureId': starts.length};
             case 'viewerStop':
-              stopped.add(args!['id'] as String);
+              stopped.add('${args!['id']}${args['keepPicture'] == true ? ' kept' : ''}');
               return null;
             case 'viewerScreenshot':
               screenshotCalls++;
@@ -288,8 +294,10 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        expect(screenshotCalls, 1);
-        expect(stopped, ['v-1']);
+        expect(screenshotCalls, 0);
+        expect(stopped, ['v-1 kept']);
+        final lastFrame = find.byWidgetPredicate((w) => w is Texture && w.textureId == 1);
+        expect(lastFrame, findsOneWidget);
         expect(starts, hasLength(2));
         expect(starts.last['mode'], 'control');
         expect(find.text('正在切换到操控…'), findsOneWidget);
@@ -308,10 +316,14 @@ void main() {
         await tester.pump(const Duration(milliseconds: 250));
         expect(starts, hasLength(3));
         expect(starts.last['mode'], 'control');
+        expect(lastFrame, findsOneWidget);
+        expect(stopped, isNot(contains('v-1')));
 
         await sendEvent(3, {'kind': 'accepted', 'mode': 'control'});
         await sendEvent(3, {'kind': 'video-size', 'width': 1920, 'height': 1080});
         await tester.pump();
+        expect(lastFrame, findsNothing);
+        expect(stopped, contains('v-1'));
 
         expect(find.text('正在切换到操控…'), findsNothing);
         expect(find.text('仅观看中，触控不会发送到对方'), findsNothing);

@@ -10,6 +10,7 @@ import 'package:openremote_app/pages/second_display_receiver.dart';
 import 'package:openremote_app/second_display.dart';
 import 'package:openremote_client/openremote_client.dart';
 import 'package:openremote_native/openremote_native.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _remote = MethodChannel('openremote_native/remote');
 
@@ -42,6 +43,8 @@ void _mockViewer(WidgetTester tester, List<Map<Object?, Object?>> inputs) {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
   testWidgets('touch follows the picture after resizing and rotating', (
     tester,
   ) async {

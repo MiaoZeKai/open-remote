@@ -26,11 +26,17 @@ void main() {
     final messenger = tester.binding.defaultBinaryMessenger;
     final starts = <Map<Object?, Object?>>[];
     final firstStop = Completer<void>();
+    final stops = <String>[];
+    var screenshots = 0;
     messenger.setMockMethodCallHandler(remote, (call) async {
       final args = call.arguments as Map<Object?, Object?>;
       if (call.method == 'viewerStart') {
         starts.add(args);
         return {'id': 'route-${starts.length}', 'textureId': starts.length};
+      }
+      if (call.method == 'viewerScreenshot') screenshots++;
+      if (call.method == 'viewerStop') {
+        stops.add('${args['id']}${args['keepPicture'] == true ? ' kept' : ''}');
       }
       if (call.method == 'viewerStop' && args['id'] == 'route-1') {
         await firstStop.future;
@@ -128,7 +134,7 @@ void main() {
     const legacyMessage = '对方尚未开启同账号控制';
     await event(2, {'kind': 'error', 'error': legacyMessage});
     await event(2, {'kind': 'ended'});
-    expect(find.text(legacyMessage), findsNothing);
+    expect(find.text('The host does not allow control from this account'), findsNothing);
     expect(find.text('Reconnect on an automatic route'), findsNothing);
     await tester.pump(const Duration(milliseconds: 250));
     expect(starts, hasLength(3));
@@ -168,7 +174,7 @@ void main() {
     await event(6, {'kind': 'ended'});
     await tester.pump(const Duration(seconds: 8));
     expect(starts, hasLength(6), reason: 'a real permission refusal is final');
-    expect(find.text(legacyMessage), findsOneWidget);
+    expect(find.text('The host does not allow control from this account'), findsOneWidget);
     expect(find.text('Reconnect on an automatic route'), findsNothing);
 
     Navigator.of(tester.element(relay)).pop();
@@ -187,7 +193,7 @@ void main() {
     await event(8, {'kind': 'error', 'error': '网络中断，60 秒内未能恢复连接'});
     await event(8, {'kind': 'ended'});
     await tester.pumpAndSettle();
-    expect(find.text('网络中断，60 秒内未能恢复连接'), findsOneWidget);
+    expect(find.text('The network dropped and did not recover within 60 seconds'), findsOneWidget);
     await tester.tap(find.text('Reconnect'));
     await tester.pump();
     expect(starts, hasLength(9));
@@ -272,11 +278,11 @@ void main() {
     retained(12, hint: true);
     await tester.pump(const Duration(seconds:2));
     await tester.pumpAndSettle();
-    expect(find.text('网络中断，60 秒内未能恢复连接'), findsOneWidget);
-    await tester.tap(find.text('详情'));
+    expect(find.text('The network dropped and did not recover within 60 seconds'), findsOneWidget);
+    await tester.tap(find.text('Details'));
     await tester.pumpAndSettle();
     expect(find.byType(SelectableText), findsOneWidget);
-    await tester.tap(find.text('关闭'));
+    await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     void leave() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -298,11 +304,16 @@ void main() {
     await event(id, {'kind': 'state', 'state': 'recovering'});
     await tester.pump(const Duration(minutes: 10));
     expect(starts, hasLength(id));
-    expect(find.text(timedOut), findsNothing);
+    expect(find.text('The network dropped and did not recover within 60 seconds'), findsNothing);
+    // The connection closed, the last frame waits for the return.
+    expect(stops.last, 'route-$id kept');
     comeBack();
     await tester.pump();
+    retained(id);
     expect(starts, hasLength(++id));
     await stream(id);
+    expect(stops.last, 'route-${id - 1}');
+    expect(find.byWidgetPredicate((w) => w is Texture && w.textureId == id - 1), findsNothing);
     // The native deadline fires while away, before the Dart one.
     leave();
     await event(id, {'kind': 'state', 'state': 'recovering'});
@@ -310,6 +321,7 @@ void main() {
     await event(id, {'kind': 'ended'});
     comeBack();
     await tester.pump();
+    retained(id);
     expect(starts, hasLength(++id));
     await stream(id);
     // A frozen process sees the resume first and the native timeout after it.
@@ -322,7 +334,7 @@ void main() {
     // The renewed attempt still has a limit once the user is watching.
     await tester.pump(const Duration(seconds: 61));
     await tester.pumpAndSettle();
-    expect(find.text(timedOut), findsOneWidget);
+    expect(find.text('The network dropped and did not recover within 60 seconds'), findsOneWidget);
     // A deliberate hang-up in the background stays ended.
     await tester.tap(find.text('Reconnect'));
     await tester.pump();
@@ -333,6 +345,7 @@ void main() {
     comeBack();
     await tester.pump(const Duration(seconds: 5));
     expect(starts, hasLength(id));
+    expect(screenshots, 0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
