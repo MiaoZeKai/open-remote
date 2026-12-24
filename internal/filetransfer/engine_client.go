@@ -311,7 +311,7 @@ func (e *PeerEngine) DownloadFile(
 ) (TransferResult, error) {
 	tryDownload := func(allowResume bool) (TransferResult, bool, error) {
 		txID := e.NextTransferID()
-		rx, offset, err := e.prepareReceiver(txID, taskKey, destDir, relPath, expectedSize, expectedModTime, conflict, allowResume, onBytes)
+		_, offset, err := e.prepareReceiver(txID, taskKey, destDir, relPath, expectedSize, expectedModTime, conflict, allowResume, false, onBytes)
 		if err != nil {
 			return TransferResult{}, false, err
 		}
@@ -328,7 +328,7 @@ func (e *PeerEngine) DownloadFile(
 			onOffset(offset)
 		}
 
-		resp, err := e.request(ctx, CtrlMessage{
+		_, err = e.request(ctx, CtrlMessage{
 			Kind:       "tx_pull",
 			TransferID: txID,
 			RemotePath: remotePath,
@@ -349,12 +349,6 @@ func (e *PeerEngine) DownloadFile(
 			}
 			return TransferResult{}, false, err
 		}
-		if resp.Size != expectedSize {
-			rx.mu.Lock()
-			rx.size = resp.Size
-			rx.modTime = resp.ModTime
-			rx.mu.Unlock()
-		}
 
 		for {
 			select {
@@ -367,6 +361,7 @@ func (e *PeerEngine) DownloadFile(
 					}, false, nil
 				}
 				if msg.Kind == "tx_error" {
+					_ = e.sendCtrl(CtrlMessage{Kind: "tx_cancel", TransferID: txID})
 					e.handleTxCancel(txID)
 					return TransferResult{}, false, errors.New(msg.Error)
 				}

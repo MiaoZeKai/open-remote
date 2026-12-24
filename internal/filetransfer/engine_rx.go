@@ -19,7 +19,7 @@ func (e *PeerEngine) handleTxInit(m CtrlMessage) {
 		_ = e.sendCtrl(CtrlMessage{Kind: "tx_error", TransferID: m.TransferID, Error: "无效的传输请求"})
 		return
 	}
-	rx, offset, err := e.prepareReceiver(m.TransferID, m.TaskKey, m.DestDir, m.RelPath, m.Size, m.ModTime, m.Conflict, m.Resume, nil)
+	rx, offset, err := e.prepareReceiver(m.TransferID, m.TaskKey, m.DestDir, m.RelPath, m.Size, m.ModTime, m.Conflict, m.Resume, true, nil)
 	if err != nil {
 		_ = e.sendCtrl(CtrlMessage{Kind: "tx_error", TransferID: m.TransferID, Error: err.Error()})
 		return
@@ -34,6 +34,7 @@ func (e *PeerEngine) prepareReceiver(
 	size, modTime int64,
 	conflict string,
 	resume bool,
+	sizeKnown bool,
 	onBytes func(delta int, total int64),
 ) (*rxTransfer, int64, error) {
 	e.receiverSetup.Lock()
@@ -77,19 +78,21 @@ func (e *PeerEngine) prepareReceiver(
 		}
 	}
 	rx := &rxTransfer{
-		txID:     txID,
-		taskKey:  taskKey,
-		file:     f,
-		partPath: partPath,
-		metaPath: metaPath,
-		destDir:  targetDir,
-		baseName: baseName,
-		size:     size,
-		written:  offset,
-		modTime:  modTime,
-		conflict: conflict,
-		hasher:   hasher,
-		onBytes:  onBytes,
+		txID:        txID,
+		taskKey:     taskKey,
+		file:        f,
+		partPath:    partPath,
+		metaPath:    metaPath,
+		destDir:     targetDir,
+		baseName:    baseName,
+		size:        size,
+		startOffset: offset,
+		written:     offset,
+		modTime:     modTime,
+		conflict:    conflict,
+		sizeKnown:   sizeKnown,
+		hasher:      hasher,
+		onBytes:     onBytes,
 	}
 	e.mu.Lock()
 	delete(e.pausedReceivers, taskKey)
@@ -110,25 +113,43 @@ func (e *PeerEngine) onDataFrame(txID uint32, offset uint64, payload []byte) {
 	if rx.file == nil {
 		return
 	}
-	if offset != uint64(rx.written) || rx.written+int64(len(payload)) > rx.size {
+	if offset != uint64(rx.written) || (rx.sizeKnown && rx.written+int64(len(payload)) > rx.size) {
+		if rx.finishStop != nil {
+			close(rx.finishStop)
+			rx.finishStop = nil
+		}
+		rx.finishPending = false
 		_ = rx.file.Close()
 		rx.file = nil
 		_ = os.Remove(rx.partPath)
 		_ = os.Remove(rx.metaPath)
 		e.mu.Lock()
-		delete(e.receivers, txID)
+		if e.receivers[txID] == rx {
+			delete(e.receivers, txID)
+		}
 		e.mu.Unlock()
-		_ = e.sendCtrl(CtrlMessage{Kind: "tx_error", TransferID: txID, Error: "文件分块偏移校验失败"})
+		errMsg := CtrlMessage{Kind: "tx_error", TransferID: txID, Error: "文件分块偏移校验失败"}
+		_ = e.sendCtrl(errMsg)
+		e.notifyTxWaiter(errMsg)
 		return
 	}
 	n, err := rx.file.Write(payload)
 	if err != nil || n != len(payload) {
+		if rx.finishStop != nil {
+			close(rx.finishStop)
+			rx.finishStop = nil
+		}
+		rx.finishPending = false
 		_ = rx.file.Close()
 		rx.file = nil
 		e.mu.Lock()
-		delete(e.receivers, txID)
+		if e.receivers[txID] == rx {
+			delete(e.receivers, txID)
+		}
 		e.mu.Unlock()
-		_ = e.sendCtrl(CtrlMessage{Kind: "tx_error", TransferID: txID, Error: "写入本地磁盘失败"})
+		errMsg := CtrlMessage{Kind: "tx_error", TransferID: txID, Error: "写入本地磁盘失败"}
+		_ = e.sendCtrl(errMsg)
+		e.notifyTxWaiter(errMsg)
 		return
 	}
 	_, _ = rx.hasher.Write(payload)
@@ -136,7 +157,7 @@ func (e *PeerEngine) onDataFrame(txID uint32, offset uint64, payload []byte) {
 	if rx.onBytes != nil {
 		rx.onBytes(n, rx.written)
 	}
-	if rx.finishPending && rx.written == rx.size {
+	if rx.sizeKnown && rx.finishPending && rx.written == rx.size {
 		if rx.finishStop != nil {
 			close(rx.finishStop)
 			rx.finishStop = nil
@@ -144,9 +165,81 @@ func (e *PeerEngine) onDataFrame(txID uint32, offset uint64, payload []byte) {
 		wantSHA := rx.finishSHA
 		rx.finishPending = false
 		e.mu.Lock()
-		delete(e.receivers, txID)
+		if e.receivers[txID] == rx {
+			delete(e.receivers, txID)
+		} else {
+			rx = nil
+		}
 		e.mu.Unlock()
-		go e.completeReceiverLockedOffload(rx, wantSHA)
+		if rx != nil {
+			go e.completeReceiverLockedOffload(rx, wantSHA)
+		}
+	}
+}
+
+func (e *PeerEngine) handleTxPullResp(m CtrlMessage) {
+	if m.Error != "" || m.TransferID == 0 {
+		return
+	}
+	e.mu.Lock()
+	rx := e.receivers[m.TransferID]
+	e.mu.Unlock()
+	if rx == nil {
+		return
+	}
+
+	rx.mu.Lock()
+	if rx.file == nil {
+		rx.mu.Unlock()
+		return
+	}
+	if m.Size < 0 || m.Offset != rx.startOffset || m.Offset > m.Size || rx.written > m.Size {
+		if rx.finishStop != nil {
+			close(rx.finishStop)
+			rx.finishStop = nil
+		}
+		rx.finishPending = false
+		_ = rx.file.Close()
+		rx.file = nil
+		_ = os.Remove(rx.partPath)
+		_ = os.Remove(rx.metaPath)
+		rx.mu.Unlock()
+		e.mu.Lock()
+		if e.receivers[m.TransferID] == rx {
+			delete(e.receivers, m.TransferID)
+		}
+		e.mu.Unlock()
+		errMsg := CtrlMessage{Kind: "tx_error", TransferID: m.TransferID, Error: "文件分块偏移校验失败"}
+		_ = e.sendCtrl(errMsg)
+		e.notifyTxWaiter(errMsg)
+		return
+	}
+	rx.size = m.Size
+	rx.modTime = m.ModTime
+	rx.sizeKnown = true
+	shouldFinish := rx.finishPending && rx.written == rx.size
+	var wantSHA string
+	if shouldFinish {
+		if rx.finishStop != nil {
+			close(rx.finishStop)
+			rx.finishStop = nil
+		}
+		wantSHA = rx.finishSHA
+		rx.finishPending = false
+	}
+	rx.mu.Unlock()
+
+	if shouldFinish {
+		e.mu.Lock()
+		if e.receivers[m.TransferID] == rx {
+			delete(e.receivers, m.TransferID)
+		} else {
+			rx = nil
+		}
+		e.mu.Unlock()
+		if rx != nil {
+			go e.completeReceiverLockedOffload(rx, wantSHA)
+		}
 	}
 }
 
@@ -220,7 +313,7 @@ func (e *PeerEngine) handleTxFinish(m CtrlMessage) {
 		rx.mu.Unlock()
 		return
 	}
-	if rx.written < rx.size {
+	if !rx.sizeKnown || rx.written < rx.size {
 		// fs-ctrl-v2 and fs-data-v2 are distinct SCTP streams; wait for the
 		// remaining already-queued binary frames before finalizing.
 		rx.finishPending = true

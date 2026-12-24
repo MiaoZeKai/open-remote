@@ -178,6 +178,7 @@ func (s *viewerSession) migrate(network uint64) error {
 	s.recovery.Begin()
 	if s.isConnected {
 		s.isConnected = false
+		s.setGamepadOnline(false)
 		s.out.event(Event{Kind: "state", State: "recovering"})
 	}
 	// Gather candidates (including TURN allocations) on the new default route

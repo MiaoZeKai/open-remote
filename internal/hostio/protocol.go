@@ -89,12 +89,17 @@ type Approval struct {
 	Mode          string `json:"mode"`
 	Audio         bool   `json:"audio"`
 	Microphone    bool   `json:"microphone,omitempty"`
+	Gamepad       bool   `json:"gamepad,omitempty"`
 	Clipboard     bool   `json:"clipboard"`
 	ClipboardV2   bool   `json:"clipboardV2,omitempty"`
 	FileDirectory string `json:"fileDirectory"`
 	// A Windows host confirms its selected capture backend before the offer.
 	// Older workers leave this absent and keep their command-line behavior.
 	MultiScreen *bool `json:"multiScreen,omitempty"`
+	// Encoders lists what this host can encode with, as "codec:backend".
+	// VideoEncoder is its owner's choice from that list; empty is automatic.
+	Encoders     []string `json:"encoders,omitempty"`
+	VideoEncoder string   `json:"videoEncoder,omitempty"`
 }
 
 // Input is a user gesture in the viewer. Native hosts map browser key names to platform key codes.
