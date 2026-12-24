@@ -120,6 +120,12 @@ func Main(ctx context.Context, args []string) error {
 		return uninstallVDD()
 	case "microphone-install":
 		return installVBCable(ctx)
+	case "gamepad-install":
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		return installViGEmBus(filepath.Join(filepath.Dir(exe), "vigembus", viGEmBusInstaller))
 	case "vdd-status":
 		fmt.Printf("installed=%v enabled=%v\n", VirtualDisplayInstalled(), VirtualDisplayEnabled())
 		return nil

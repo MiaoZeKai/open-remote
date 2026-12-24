@@ -178,8 +178,10 @@ func main() {
 		flags := flag.NewFlagSet(command, flag.ExitOnError)
 		origin := flags.String("server", "http://127.0.0.1:8080", "signaling origin")
 		codecs := flags.String("codecs", "h264", "video codecs the native viewer can decode")
+		softCodecs := flags.String("soft-codecs", "", "those of -codecs decoded on the CPU")
 		flags.Parse(args)
 		viewer.DecodableCodecs = hostio.ParseCodecs(*codecs)
+		viewer.SoftwareCodecs = hostio.ParseCodecs(*softCodecs)
 		err = viewer.Run(ctx, *origin, isLocalOrigin(*origin), os.Stdin, os.Stdout)
 	case "terminal-host", "terminal-client":
 		flags := flag.NewFlagSet(command, flag.ExitOnError)

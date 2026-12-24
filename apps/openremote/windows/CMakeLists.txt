@@ -130,6 +130,28 @@ set(OPENREMOTE_VDD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../packages/openremote
 install(FILES "${OPENREMOTE_VDD_DIR}/MttVDD.inf" "${OPENREMOTE_VDD_DIR}/mttvdd.cat" "${OPENREMOTE_VDD_DIR}/MttVDD.dll"
   "${OPENREMOTE_VDD_DIR}/LICENSE.txt" DESTINATION "${CMAKE_INSTALL_PREFIX}/vdd" COMPONENT Runtime)
 
+# The signed ViGEmBus installer for the virtual controller (`open-remote service
+# gamepad-install`), downloaded once and checked. OPENREMOTE_VIGEMBUS_EXE names a
+# local copy for builds without network access.
+set(OPENREMOTE_VIGEMBUS_NAME "ViGEmBus_1.22.0_x64_x86_arm64.exe")
+set(OPENREMOTE_VIGEMBUS_SHA256 "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a")
+set(OPENREMOTE_VIGEMBUS "${CMAKE_BINARY_DIR}/vigembus/${OPENREMOTE_VIGEMBUS_NAME}")
+if(DEFINED ENV{OPENREMOTE_VIGEMBUS_EXE} AND NOT "$ENV{OPENREMOTE_VIGEMBUS_EXE}" STREQUAL "")
+  file(TO_CMAKE_PATH "$ENV{OPENREMOTE_VIGEMBUS_EXE}" OPENREMOTE_VIGEMBUS_SOURCE)
+  configure_file("${OPENREMOTE_VIGEMBUS_SOURCE}" "${OPENREMOTE_VIGEMBUS}" COPYONLY)
+  file(SHA256 "${OPENREMOTE_VIGEMBUS}" OPENREMOTE_VIGEMBUS_ACTUAL)
+  if(NOT OPENREMOTE_VIGEMBUS_ACTUAL STREQUAL OPENREMOTE_VIGEMBUS_SHA256)
+    message(FATAL_ERROR "OPENREMOTE_VIGEMBUS_EXE is not ViGEmBus 1.22.0")
+  endif()
+else()
+  # Skips the download when the file is already there with this hash.
+  file(DOWNLOAD "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/${OPENREMOTE_VIGEMBUS_NAME}"
+    "${OPENREMOTE_VIGEMBUS}" EXPECTED_HASH SHA256=${OPENREMOTE_VIGEMBUS_SHA256} TLS_VERIFY ON)
+endif()
+install(FILES "${OPENREMOTE_VIGEMBUS}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../packages/openremote_native/windows/vigem/LICENSE-ViGEmBus.txt"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/vigembus" COMPONENT Runtime)
+
 # Copy the native assets provided by the hook/build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

@@ -106,8 +106,8 @@ func downloadVBCable(ctx context.Context) ([]byte, error) {
 	return data, nil
 }
 
-// Layout of SHELLEXECUTEINFOW. Only the vendor setup program is elevated.
-type vbCableShellExecute struct {
+// Layout of SHELLEXECUTEINFOW. Only vendor setup programs are elevated.
+type shellExecuteInfo struct {
 	size, mask                        uint32
 	window                            windows.Handle
 	verb, file, parameters, directory *uint16
@@ -121,16 +121,34 @@ type vbCableShellExecute struct {
 }
 
 func openVBCableSetup(dir, installer string) error {
-	file, err := windows.UTF16PtrFromString(filepath.Join(dir, installer))
+	exitCode, err := runElevated(filepath.Join(dir, installer), "", dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("VB-CABLE Setup: %w", err)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("VB-CABLE Setup exited with code %d", exitCode)
+	}
+	return nil
+}
+
+// runElevated asks Windows to run a program as administrator, waits for it
+// and returns its exit code.
+func runElevated(path, args, dir string) (uint32, error) {
+	file, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
 	}
 	workingDir, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	verb, _ := windows.UTF16PtrFromString("runas")
-	info := vbCableShellExecute{mask: 0x40 | 0x100, verb: verb, file: file, directory: workingDir, show: 1}
+	info := shellExecuteInfo{mask: 0x40 | 0x100, verb: verb, file: file, directory: workingDir, show: 1}
+	if args != "" {
+		if info.parameters, err = windows.UTF16PtrFromString(args); err != nil {
+			return 0, err
+		}
+	}
 	info.size = uint32(unsafe.Sizeof(info))
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -141,21 +159,16 @@ func openVBCableSetup(dir, installer string) error {
 	}
 	opened, _, err := windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW").Call(uintptr(unsafe.Pointer(&info)))
 	if opened == 0 {
-		return fmt.Errorf("open VB-CABLE Setup: %w", err)
+		return 0, fmt.Errorf("open: %w", err)
 	}
 	if info.process == 0 {
-		return fmt.Errorf("VB-CABLE Setup did not return a process handle")
+		return 0, fmt.Errorf("no process handle")
 	}
 	defer windows.CloseHandle(info.process)
 	if _, err := windows.WaitForSingleObject(info.process, windows.INFINITE); err != nil {
-		return err
+		return 0, err
 	}
 	var exitCode uint32
-	if err := windows.GetExitCodeProcess(info.process, &exitCode); err != nil {
-		return err
-	}
-	if exitCode != 0 {
-		return fmt.Errorf("VB-CABLE Setup exited with code %d", exitCode)
-	}
-	return nil
+	err = windows.GetExitCodeProcess(info.process, &exitCode)
+	return exitCode, err
 }
