@@ -149,7 +149,11 @@ Linux 是最新加入的桌面平台，测试少于 macOS 和 Windows。
 
 ### 安装
 
-从 [Releases](https://github.com/pepedd864/open-remote-releases/releases/latest) 下载对应平台的安装包。国内访问 GitHub 较慢时，可以使用 [CNB 镜像](https://cnb.cool/openremote-app/open-remote-release/-/releases)，从 0.4.0 起提供。应用内更新会自动选择可用的下载源。macOS 也可以用 Homebrew 安装：
+从 [Releases](https://github.com/pepedd864/open-remote-releases/releases/latest) 下载对应平台的安装包。应用内更新会自动选择可用的下载源。
+
+国内访问 GitHub 较慢时，可以从官方 [CNB 镜像](https://cnb.cool/openremote-app/open-remote-release/-/releases) 直接下载最新版：[Windows 安装程序](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-windows-x64-setup.exe) · [macOS DMG](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-macos-arm64.dmg) · [Linux deb](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-linux-x64.deb) · [Android APK](https://cnb.cool/openremote-app/open-remote-release/-/releases/latest/download/open-remote-android.apk)
+
+macOS 也可以用 Homebrew 安装：
 
 ```sh
 brew tap pepedd864/open-remote https://github.com/pepedd864/open-remote-releases.git
