@@ -3,12 +3,12 @@
 // See LICENSE and NOTICE (GPLv3 section 7(b) attribution). No warranty.
 // Third-party materials retain their own licenses. See THIRD_PARTY.md.
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'tokens.dart';
 
-/// Type scale in the bundled HarmonyOS Sans SC; system CJK faces only as
-/// fallback for characters it lacks.
+/// Type scale in each system's own interface font.
 @immutable
 class ORTextStyles extends ThemeExtension<ORTextStyles> {
   const ORTextStyles({
@@ -48,19 +48,29 @@ class ORTextStyles extends ThemeExtension<ORTextStyles> {
     );
   }
 
-  /// Bundled HarmonyOS Sans SC (400–700), the same on every
-  /// platform. Package-qualified so apps using this package find it.
-  static const fontFamily = 'packages/openremote_ui/HarmonyOS Sans SC';
+  /// The system's interface font. Browsers cannot read it, so the web client
+  /// brings a small one that `scripts/build-web.sh` adds under this name.
+  static String get fontFamily =>
+      kIsWeb ? 'OpenRemote Web Sans' : familyFor(defaultTargetPlatform);
 
-  /// Characters the bundled font lacks (macOS shortcut symbols ⌘⌥⌃⇧, emoji,
-  /// rare CJK) fall back to platform system and symbol faces.
+  static String familyFor(TargetPlatform platform) => switch (platform) {
+    // Segoe UI has a semibold and YaHei does not, so mixing them gives mixed
+    // text two weights. YaHei's Latin letters are close to Segoe UI's.
+    TargetPlatform.windows => 'Microsoft YaHei UI',
+    TargetPlatform.macOS => '.AppleSystemUIFont',
+    TargetPlatform.iOS => 'CupertinoSystemText',
+    TargetPlatform.android || TargetPlatform.fuchsia => 'sans-serif',
+    TargetPlatform.linux => 'Noto Sans CJK SC',
+  };
+
+  /// Chinese, shortcut symbols (⌘⌥⌃⇧) and anything else [fontFamily] lacks.
   static const List<String> fontFallback = [
     'PingFang SC',
     '.AppleSystemUIFont',
     'Apple Symbols',
     'Segoe UI Symbol',
-    'Microsoft YaHei UI',
     'Microsoft YaHei',
+    'Segoe UI',
     'Noto Sans CJK SC',
     'Noto Sans SC',
   ];

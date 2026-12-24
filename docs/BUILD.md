@@ -6,10 +6,9 @@ Start every section at the repository root. Install Go as specified by [go.mod](
 
 ## Shared setup
 
-Use Bash for the font script (Git Bash on Windows). Fetch the fonts before building or running widget tests.
+Fetch the dependencies before building or running widget tests. The apps use system fonts, so there are no fonts to download.
 
 ```bash
-./scripts/fetch-fonts.sh
 (cd apps/openremote && flutter pub get --enforce-lockfile)
 ```
 

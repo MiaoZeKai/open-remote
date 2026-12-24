@@ -4,7 +4,7 @@
 // Third-party materials retain their own licenses. See THIRD_PARTY.md.
 
 import 'package:flutter/foundation.dart'
-    show LicenseEntry, LicenseEntryWithLineBreaks, LicenseRegistry;
+    show kIsWeb, LicenseEntry, LicenseEntryWithLineBreaks, LicenseRegistry;
 import 'package:flutter/services.dart' show AssetManifest, rootBundle;
 import 'package:material_ui/material_ui.dart';
 import 'package:openremote_ui/openremote_ui.dart';
@@ -32,7 +32,7 @@ Stream<LicenseEntry> bundledLicenses() async* {
     final label = switch (name) {
       'font' => 'JetBrains Mono',
       'LGPL-2.1' => 'FFmpeg (LGPL-2.1-or-later)',
-      'Go' => 'Go, Pion & MttVDD',
+      'Go' => 'Go, Pion, MttVDD & ViGEm',
       'xterm' => 'xterm.js',
       _ => name,
     };
@@ -142,7 +142,7 @@ class _Licenses extends StatelessWidget {
         applicationName: 'OpenRemote',
         applicationIcon: const ORBrandMark(size: 48),
         applicationLegalese:
-            '$attributionCopyright\n$licenseDisplayName\n$sourceUrl\n\n${S.of(context).fontNotice}',
+            '$attributionCopyright\n$licenseDisplayName\n$sourceUrl${kIsWeb ? '\n\n${S.of(context).webFontNotice}' : ''}',
       ),
     );
   }

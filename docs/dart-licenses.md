@@ -16,6 +16,7 @@ Review platform SDKs separately. See [THIRD_PARTY.md](../THIRD_PARTY.md).
 | [collection](https://pub.dev/packages/collection/versions/1.19.1/license) | 1.19.1 | Copyright 2015, the Dart project authors. |
 | [convert](https://pub.dev/packages/convert/versions/3.1.2/license) | 3.1.2 | Copyright 2015, the Dart project authors. |
 | [crypto](https://pub.dev/packages/crypto/versions/3.0.8/license) | 3.0.8 | Copyright 2015, the Dart project authors. |
+| [cryptography](https://pub.dev/packages/cryptography/versions/2.9.0/license) | 2.9.0 | Apache License |
 | [cupertino_icons](https://pub.dev/packages/cupertino_icons/versions/1.0.9/license) | 1.0.9 | Copyright (c) 2016 Vladimir Kharlampidi |
 | [cupertino_ui](https://pub.dev/packages/cupertino_ui/versions/1.1.7/license) | 1.1.7 | Copyright 2013 The Flutter Authors |
 | [desktop_multi_window](https://pub.dev/packages/desktop_multi_window/versions/0.3.1/license) | 0.3.1 | Apache License |

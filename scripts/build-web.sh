@@ -17,9 +17,9 @@ cd apps/openremote
 
 # The icon tree shaker keeps fonts whole when no icon uses them. The app draws
 # rounded symbols only. The CanvasKit symbol files are for debugging.
-# HarmonyOS Sans is 32 MB and may not be cut down, so the web client gets two
-# small Noto Sans SC weights under the same family name. Flutter fetches the
-# slices for rarer Chinese characters only when a page shows one.
+# The apps use system fonts, which a browser cannot read, so the web client gets
+# two small Noto Sans SC weights. Flutter fetches the slices for rarer Chinese
+# characters only when a page shows one.
 root="$(cd ../.. && pwd)"
 slices="$root/.build/web-font-slices"
 mkdir -p "$slices"
@@ -33,15 +33,14 @@ manifest = assets / 'FontManifest.json'
 fonts = json.loads(manifest.read_text())
 kept = [f for f in fonts if not all(pathlib.PurePosixPath(x['asset']).name in unused for x in f['fonts'])]
 assert any('MaterialSymbolsRounded' in f['family'] for f in kept)
-harmony = next(f for f in kept if 'HarmonyOS' in f['family'])
-folder = pathlib.PurePosixPath(harmony['fonts'][0]['asset']).parent
-for font in harmony['fonts']:
-    (assets / font['asset']).unlink()
-harmony['fonts'] = []
+folder = pathlib.PurePosixPath('packages/openremote_ui/assets/fonts')
+(assets / folder).mkdir(parents=True, exist_ok=True)
+text = {'family': 'OpenRemote Web Sans', 'fonts': []}  # ORTextStyles.fontFamily
+kept.append(text)
 for name, weight in (('Regular', 400), ('SemiBold', 600)):
     asset = folder / f'NotoSansSC-{name}.ttf'
     shutil.copyfile(f'web_fonts/NotoSansSC-{name}.ttf', assets / asset)
-    harmony['fonts'].append({'asset': str(asset), 'weight': weight})
+    text['fonts'].append({'asset': str(asset), 'weight': weight})
 manifest.write_text(json.dumps(kept))
 
 data = sdk / 'engine/src/flutter/lib/web_ui/lib/src/engine/font_fallback_data.dart'

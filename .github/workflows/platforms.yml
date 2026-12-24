@@ -74,7 +74,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Provide unzip for Flutter and font extraction
+      - name: Provide unzip for Flutter
         shell: pwsh
         run: |
           if (-not (Get-Command unzip.exe -ErrorAction SilentlyContinue)) {
@@ -86,14 +86,13 @@ jobs:
           flutter-version: '3.50.1'
           channel: stable
           cache: false
-      - name: Fetch fonts and locked dependencies
+      - name: Fetch locked dependencies
         shell: bash
         run: |
           if ! command -v shasum >/dev/null; then
             shasum() { sha256sum "$3"; }
             export -f shasum
           fi
-          bash scripts/fetch-fonts.sh
           cd apps/openremote
           flutter pub get --enforce-lockfile
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -137,9 +136,8 @@ jobs:
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev libopus-dev \
             libva-dev libdrm-dev libx11-dev libxext-dev libxdamage-dev libxrandr-dev libxtst-dev libxfixes-dev \
             zlib1g-dev libpulse-dev patchelf nasm
-      - name: Fetch fonts and locked dependencies
+      - name: Fetch locked dependencies
         run: |
-          bash scripts/fetch-fonts.sh
           cd apps/openremote
           flutter pub get --enforce-lockfile
       - name: Build
@@ -165,9 +163,8 @@ jobs:
           flutter-version: '3.50.1'
           channel: stable
           cache: false
-      - name: Fetch fonts and locked dependencies
+      - name: Fetch locked dependencies
         run: |
-          bash scripts/fetch-fonts.sh
           cd apps/openremote
           flutter pub get --enforce-lockfile
       - name: Build
@@ -193,9 +190,8 @@ jobs:
           flutter-version: '3.50.1'
           channel: stable
           cache: false
-      - name: Fetch fonts and locked dependencies
+      - name: Fetch locked dependencies
         run: |
-          bash scripts/fetch-fonts.sh
           cd apps/openremote
           flutter pub get --enforce-lockfile
       - name: Build without signing
@@ -228,9 +224,8 @@ jobs:
           flutter-version: '3.50.1'
           channel: stable
           cache: false
-      - name: Fetch fonts and locked dependencies
+      - name: Fetch locked dependencies
         run: |
-          bash scripts/fetch-fonts.sh
           cd apps/openremote
           flutter pub get --enforce-lockfile
       - name: Build with a throwaway key

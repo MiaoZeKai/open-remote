@@ -4,7 +4,7 @@
 # See LICENSE and NOTICE (GPLv3 section 7(b) attribution). No warranty.
 # Third-party materials retain their own licenses. See THIRD_PARTY.md.
 
-# Run after fetch-fonts.sh. Forward pub get options such as --offline.
+# Forward pub get options such as --offline.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -12,6 +12,7 @@ import 'package:openremote_native/diagnostic_io.dart';
 
 import 'stages.dart';
 import 'session_data.dart';
+import 'update_events.dart';
 
 const _roles = {
   'viewer',
@@ -28,6 +29,7 @@ const _roles = {
 };
 const _events = {
   ...diagnosticEvents,
+  ...updateEvents,
   'terminal-remote-set',
   'terminal-answer-created',
   'terminal-gather-done',
@@ -152,6 +154,7 @@ String? _row(String line) {
     'ev': row['ev'],
     'kv': {
       if (diagnosticEvents.contains(row['ev'])) ...safeFields(kv),
+      if (updateEvents.contains(row['ev'])) ...safeUpdateFields(kv),
       for (final k in [
         'attempt',
         'coreMs',

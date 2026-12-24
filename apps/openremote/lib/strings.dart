@@ -701,9 +701,8 @@ class S {
   String get helpAsk => _t('使用提问', 'Ask a question');
   String get helpAskHint => _t('不知道怎么设置或使用', 'Get help with setup or usage');
   String get licenses => _t('开源许可与署名', 'Licenses and credits');
-  String get fontNotice => kIsWeb
-      ? _t('本软件使用 Noto Sans SC 字体', 'Uses Noto Sans SC fonts')
-      : _t('本软件使用 HarmonyOS Sans 字体', 'Uses HarmonyOS Sans fonts');
+  String get webFontNotice =>
+      _t('本软件使用 Noto Sans SC 字体', 'Uses Noto Sans SC fonts');
   String get about => _t('关于', 'About');
   String get updateWithdrawn =>
       _t('当前版本已撤回，请升级。', 'This version was withdrawn. Please update.');

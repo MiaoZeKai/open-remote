@@ -6,10 +6,9 @@
 
 ## 通用准备
 
-字体脚本需要 Bash，Windows 可以使用 Git Bash。编译客户端或运行组件测试前，请先准备字体和依赖。
+编译客户端或运行组件测试前，请先获取依赖。应用使用系统字体，不需要另外下载。
 
 ```bash
-./scripts/fetch-fonts.sh
 (cd apps/openremote && flutter pub get --enforce-lockfile)
 ```
 

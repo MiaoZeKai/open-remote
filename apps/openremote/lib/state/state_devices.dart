@@ -156,6 +156,9 @@ extension AppStateDevices on AppState {
   }
 
   void _stopPolling() {
+    _pushOnline = false;
+    _notificationsFailed = false;
+    _ticksToFullPoll = AppState._fullPollTicks;
     _wallpaperUpload.online = false;
     unawaited(_pathSubscription?.cancel());
     _pathSubscription = null;
@@ -179,8 +182,10 @@ extension AppStateDevices on AppState {
           current?.token != session.token) {
         return;
       }
+      _notificationsFailed = false;
       _set(() => _notifications = list);
     } on ORClientFailure {
+      if (seq == _notificationsReadSeq) _notificationsFailed = true;
       // Older servers without /api/account/notifications or transient errors.
     }
   }

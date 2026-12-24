@@ -16,7 +16,10 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:pub_semver/pub_semver.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'logging/app_logger.dart';
+import 'logging/update_events.dart';
 import 'release_installer.dart';
+import 'update_feed.dart';
 
 enum UpdateStatus {
   idle,
@@ -39,11 +42,24 @@ enum UpdateTransfer {
 }
 
 class AppRelease {
-  const AppRelease(this.version, this.tag, this.notes);
+  const AppRelease(
+    this.version,
+    this.tag,
+    this.notes, {
+    this.sha256,
+    this.sources = const [],
+    this.page,
+  });
 
   final Version version;
   final String tag;
   final String notes;
+
+  /// Checksum and download addresses of this platform's package, when the feed
+  /// that named them was signed.
+  final String? sha256;
+  final List<Uri> sources;
+  final Uri? page;
 }
 
 class _DownloadMetadata {
@@ -159,8 +175,62 @@ class _ChecksumMismatchException implements Exception {
   const _ChecksumMismatchException();
 }
 
+class _SlowSourceException implements Exception {
+  const _SlowSourceException(this.rate);
+
+  final int rate;
+}
+
 class _DownloadCanceledException implements Exception {
   const _DownloadCanceledException();
+}
+
+/// The addresses of one package. Empty means the feed was not signed and the
+/// package comes from the feed's own source.
+class _DownloadSources {
+  _DownloadSources(List<Uri> sources) : _left = [...sources];
+
+  final List<Uri> _left;
+  final _rates = <Uri, int>{};
+  int _index = 0;
+  int _failures = 0;
+
+  bool get isEmpty => _left.isEmpty;
+  Uri? get current => isEmpty ? null : _left[_index];
+
+  /// Whether a slow source still has an untested alternative.
+  bool get timing => _left.length > 1 && !_rates.containsKey(current);
+
+  /// Gives up on [current]. False when it was the last one.
+  bool drop() {
+    if (_left.length < 2) return false;
+    _left.removeAt(_index);
+    _index %= _left.length;
+    _failures = 0;
+    return true;
+  }
+
+  /// Moves on after a failure. False once every source has failed in turn.
+  bool failed() {
+    _index = (_index + 1) % _left.length;
+    return ++_failures % _left.length != 0;
+  }
+
+  /// Moves on from a slow source, back to the fastest after trying them all.
+  /// False when that is the current one.
+  bool slow(int rate) {
+    final before = current;
+    _rates[before!] = rate;
+    var next = _left.indexWhere((source) => !_rates.containsKey(source));
+    if (next < 0) {
+      next = 0;
+      for (var i = 1; i < _left.length; i++) {
+        if (_rates[_left[i]]! > _rates[_left[next]]!) next = i;
+      }
+    }
+    _index = next;
+    return current != before;
+  }
 }
 
 class ReleaseUpdates extends ChangeNotifier {
@@ -177,6 +247,9 @@ class ReleaseUpdates extends ChangeNotifier {
     String updateBaseUrl = const String.fromEnvironment(
       'OPENREMOTE_UPDATE_BASE_URL',
     ),
+    this.feedKey = updateFeedKey,
+    this.speedWindow = const Duration(seconds: 15),
+    this.log = AppLogger.log,
   }) : _client = client ?? http.Client(),
        _installedBuild = installedBuild ?? PackageInfo.fromPlatform,
        _platform = platform ?? defaultTargetPlatform,
@@ -199,9 +272,11 @@ class ReleaseUpdates extends ChangeNotifier {
         parsed.host.isEmpty ||
         (parsed.scheme != 'https' &&
             !(parsed.scheme == 'http' &&
-                const {'127.0.0.1', '::1', 'localhost'}.contains(
-                  parsed.host,
-                )))) {
+                const {
+                  '127.0.0.1',
+                  '::1',
+                  'localhost',
+                }.contains(parsed.host)))) {
       return null;
     }
     final normalizedPath = parsed.path.endsWith('/')
@@ -210,6 +285,7 @@ class ReleaseUpdates extends ChangeNotifier {
     return parsed.replace(path: normalizedPath, query: null, fragment: null);
   }
 
+  static final _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
   static const _repository = 'pepedd864/open-remote-releases';
   static final _tagPattern = RegExp(
     r'^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$',
@@ -242,6 +318,14 @@ class ReleaseUpdates extends ChangeNotifier {
   final Future<void> Function(Duration) _retryDelay;
   final Future<bool> Function(Uri) _openExternalUrl;
   final bool includePreviews;
+  final String feedKey;
+  final UpdateLog log;
+
+  /// How long a source may stay under [_slowBytesPerSecond] before another one
+  /// is tried.
+  final Duration speedWindow;
+  static const _slowBytesPerSecond = 100 * 1024;
+  int _feedSerial = -1;
   final Uri? _customBaseUri;
   final bool _rejectedSource;
   Timer? _timer;
@@ -331,6 +415,7 @@ class ReleaseUpdates extends ChangeNotifier {
   Uri? get releasePageUri {
     final selected = release;
     if (selected == null) return null;
+    if (selected.page != null) return selected.page;
     if (_customBaseUri != null) {
       return _customUri('releases/tag/${selected.tag}');
     }
@@ -351,6 +436,7 @@ class ReleaseUpdates extends ChangeNotifier {
     _polling = true;
     if (canDownload || isLinux) {
       if (_installer.previousInstallFailed) {
+        log('update_install', {'result': 'failed'});
         _setTransfer(UpdateTransfer.failed, 'update_install_failed');
       }
       _previousCleanup = _installer.cleanPreviousDownload();
@@ -364,7 +450,10 @@ class ReleaseUpdates extends ChangeNotifier {
     if (_disposed) return;
     final delay = _checkFailures == 0
         ? _checkInterval
-        : _checkRetries[(_checkFailures - 1).clamp(0, _checkRetries.length - 1)];
+        : _checkRetries[(_checkFailures - 1).clamp(
+            0,
+            _checkRetries.length - 1,
+          )];
     _timer = Timer(delay, () => unawaited(_poll()));
   }
 
@@ -392,21 +481,23 @@ class ReleaseUpdates extends ChangeNotifier {
       if (_disposed) return;
       installedBuild = build;
       final version = Version.parse(build.version);
-      final uri = _customBaseUri != null
-          ? _customUri('update-feed.json')
-          : Uri.https(
-              'raw.githubusercontent.com',
-              '/$_repository/master/.github/update-feed.json',
-            );
-      final response = await _client
-          .get(uri, headers: {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 10));
-      if (response.statusCode != 200) {
-        throw StateError('Update source returned HTTP ${response.statusCode}');
+      final signed = _customBaseUri != null
+          ? null
+          : await SignedUpdateFeed.fetch(_client, key: feedKey, log: log);
+      if (_disposed) return;
+      if (signed != null) {
+        if (signed.serial < _feedSerial) {
+          log('update_feed_failed', {
+            'serial': signed.serial,
+            'reason': 'outdated',
+          });
+          throw StateError('Every reachable copy of the feed is out of date');
+        }
+        _feedSerial = signed.serial;
       }
       // Existing feeds are arrays. An envelope can also withdraw a tag
       // after the release itself has been removed from the list.
-      final feed = jsonDecode(utf8.decode(response.bodyBytes));
+      final feed = signed?.policy ?? await _plainFeed();
       final policy = feed is Map ? feed : const {};
       final updates = (feed is List ? feed : policy['releases']) as List;
       final entries = updates.whereType<Map<String, dynamic>>();
@@ -436,13 +527,20 @@ class ReleaseUpdates extends ChangeNotifier {
             (!includePreviews && entry['prerelease'] == true)) {
           continue;
         }
-        if (_packageName != null) {
+        final package = _packageName;
+        String? digest;
+        if (package != null) {
           final assets = entry['assets'];
-          if (assets is! List ||
-              !assets.whereType<Map>().any(
-                (asset) => asset['name'] == _packageName,
-              )) {
-            continue;
+          final asset = assets is! List
+              ? null
+              : assets
+                    .whereType<Map>()
+                    .where((asset) => asset['name'] == package)
+                    .firstOrNull;
+          if (asset == null) continue;
+          final raw = asset['sha256'];
+          if (signed != null && raw is String && _sha256Pattern.hasMatch(raw)) {
+            digest = raw;
           }
         }
         final candidate = Version.parse(tag.substring(1));
@@ -452,6 +550,19 @@ class ReleaseUpdates extends ChangeNotifier {
           candidate,
           tag,
           body is String ? body.trim() : '',
+          sha256: digest,
+          sources: [
+            if (digest != null)
+              for (final address in signed!.sources)
+                Uri.parse(
+                  address
+                      .replaceAll('{tag}', tag)
+                      .replaceAll('{asset}', package!),
+                ),
+          ],
+          page: signed == null || signed.pages.isEmpty
+              ? null
+              : Uri.parse(signed.pages.first.replaceAll('{tag}', tag)),
         );
         if (candidate == version) current = entryRelease;
         if (candidate > version &&
@@ -500,15 +611,42 @@ class ReleaseUpdates extends ChangeNotifier {
           : canDownload
           ? UpdateStatus.available
           : UpdateStatus.externalAvailable;
+      log('update_check', {
+        'result': status.name,
+        'version': ?newest?.version.toString(),
+      });
       if (canDownload) {
         await _cleanStalePartial(newest?.tag, version);
       }
-    } catch (_) {
+    } catch (error) {
       if (_disposed) return;
+      log('update_check', {'result': 'failed', ...updateFailure(error)});
       _checkFailures++;
       status = _archive == null ? UpdateStatus.unavailable : previousStatus;
     }
     notifyListeners();
+  }
+
+  /// The unsigned feed of a self-hosted source, or GitHub's own when no signed
+  /// copy can be read. Packages then come from that same source only.
+  Future<Object?> _plainFeed() async {
+    final uri = _customBaseUri != null
+        ? _customUri('update-feed.json')
+        : Uri.https(
+            'raw.githubusercontent.com',
+            '/$_repository/master/.github/update-feed.json',
+          );
+    final response = await _client
+        .get(uri, headers: {'Accept': 'application/json'})
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode != 200) {
+      throw StateError('Update source returned HTTP ${response.statusCode}');
+    }
+    log('update_feed', {
+      'source': _customBaseUri != null ? 'custom' : 'github',
+      'result': 'unsigned',
+    });
+    return jsonDecode(utf8.decode(response.bodyBytes));
   }
 
   Future<void> download() async {
@@ -552,7 +690,8 @@ class ReleaseUpdates extends ChangeNotifier {
         }
         _setTransfer(UpdateTransfer.downloading);
 
-        final digest = await _expectedChecksum(selected.tag, asset);
+        final digest =
+            selected.sha256 ?? await _expectedChecksum(selected.tag, asset);
         if (_disposed) return;
 
         if (!await partFile.exists() && await finalFile.exists()) {
@@ -586,22 +725,46 @@ class ReleaseUpdates extends ChangeNotifier {
             await _writeMetadata(metaFile, meta);
           }
 
-          await _downloadAssetResumable(
-            tag: selected.tag,
-            asset: asset,
-            expectedDigest: digest,
-            partFile: partFile,
-            metaFile: metaFile,
-            initialMeta: meta,
-          );
-          if (_disposed) return;
-
-          final actualDigest = await _sha256File(partFile);
-          if (actualDigest != digest) {
+          final sources = _DownloadSources(selected.sources);
+          final clock = Stopwatch()..start();
+          while (true) {
+            await _downloadAssetResumable(
+              tag: selected.tag,
+              asset: asset,
+              expectedDigest: digest,
+              partFile: partFile,
+              metaFile: metaFile,
+              initialMeta: meta!,
+              sources: sources,
+            );
+            if (_disposed) return;
+            final source = _sourceName(sources.current);
+            if (await _sha256File(partFile) == digest) {
+              log('update_downloaded', {
+                'source': source,
+                'version': selected.version.toString(),
+                'bytes': await partFile.length(),
+                'ms': clock.elapsedMilliseconds,
+              });
+              break;
+            }
+            log('update_source_failed', {
+              'source': source,
+              'reason': 'checksum',
+            });
             await _deletePartialFiles(partFile, metaFile, finalFile);
-            await _removeIfEmpty(dir);
             downloadPercent = null;
-            throw const _ChecksumMismatchException();
+            // Do not trust the source that finished this file again.
+            if (!sources.drop()) {
+              await _removeIfEmpty(dir);
+              throw const _ChecksumMismatchException();
+            }
+            meta = _DownloadMetadata(
+              tag: selected.tag,
+              asset: asset,
+              sha256: digest,
+            );
+            await _writeMetadata(metaFile, meta);
           }
           if (await finalFile.exists()) {
             await _deleteFile(finalFile);
@@ -646,17 +809,23 @@ class ReleaseUpdates extends ChangeNotifier {
         _stage = stage;
         _setTransfer(UpdateTransfer.ready);
       }
+      // Also covers a package kept from an earlier attempt.
+      log('update_ready', {'version': selected.version.toString()});
     } on _DownloadCanceledException {
       return;
     } catch (error) {
-      _setTransfer(
-        UpdateTransfer.failed,
-        error is PlatformException
-            ? error.code
-            : staging
-            ? 'update_install_failed'
-            : 'update_download_failed',
-      );
+      final code = error is PlatformException
+          ? error.code
+          : staging
+          ? 'update_install_failed'
+          : 'update_download_failed';
+      log('update_failed', {
+        'code': code,
+        'version': selected.version.toString(),
+        ...updateFailure(error),
+        if (error is _ChecksumMismatchException) 'reason': 'checksum',
+      });
+      _setTransfer(UpdateTransfer.failed, code);
     }
   }
 
@@ -673,10 +842,12 @@ class ReleaseUpdates extends ChangeNotifier {
     }
     _setTransfer(UpdateTransfer.installing);
     _handoff = true;
+    log('update_install', {'version': ?_downloadTag?.substring(1)});
     try {
       await _installer.restart(_stage!, _download!, prepareToQuit);
-    } catch (_) {
+    } catch (error) {
       _handoff = false;
+      log('update_install', {'result': 'failed', ...updateFailure(error)});
       _setTransfer(UpdateTransfer.failed, 'update_install_failed');
     }
   }
@@ -774,6 +945,7 @@ class ReleaseUpdates extends ChangeNotifier {
     required File partFile,
     required File metaFile,
     required _DownloadMetadata initialMeta,
+    required _DownloadSources sources,
   }) async {
     const maxBytes = 512 * 1024 * 1024;
     var meta = initialMeta;
@@ -798,17 +970,21 @@ class ReleaseUpdates extends ChangeNotifier {
       if (existing > 0) {
         requestHeaders['Range'] = 'bytes=$existing-';
         final ifRange = meta.ifRange;
-        if (ifRange != null) {
+        // Mirrors have their own validators. The signed checksum decides.
+        if (ifRange != null && sources.isEmpty) {
           requestHeaders['If-Range'] = ifRange;
         }
       }
 
+      final source = _sourceName(sources.current);
+      log('update_source', {'source': source, 'offset': existing});
       try {
         final response = await _assetResponse(
           tag,
           asset,
           headers: requestHeaders,
           acceptedStatuses: const {200, 206, 416},
+          source: sources.current,
         );
 
         if (response.statusCode == 416) {
@@ -836,13 +1012,14 @@ class ReleaseUpdates extends ChangeNotifier {
             _header(response.headers, 'content-range'),
           );
           final validatorMismatch =
-              (responseEtag != null &&
-                  meta.etag != null &&
-                  responseEtag != meta.etag) ||
-              (meta.etag == null &&
-                  responseLastModified != null &&
-                  meta.lastModified != null &&
-                  responseLastModified != meta.lastModified);
+              sources.isEmpty &&
+              ((responseEtag != null &&
+                      meta.etag != null &&
+                      responseEtag != meta.etag) ||
+                  (meta.etag == null &&
+                      responseLastModified != null &&
+                      meta.lastModified != null &&
+                      responseLastModified != meta.lastModified));
           final startMismatch = range == null || range.start != existing;
           final totalMismatch =
               range == null ||
@@ -903,6 +1080,8 @@ class ReleaseUpdates extends ChangeNotifier {
         var received = initialReceived;
         _updateDownloadPercent(received, totalLength);
         final handle = await partFile.open(mode: fileMode);
+        final clock = Stopwatch()..start();
+        var windowStart = received;
         try {
           await for (final chunk in response.stream.timeout(
             const Duration(seconds: 30),
@@ -914,6 +1093,17 @@ class ReleaseUpdates extends ChangeNotifier {
             }
             await handle.writeFrom(chunk);
             _updateDownloadPercent(received, totalLength);
+            if (sources.timing && clock.elapsed >= speedWindow) {
+              final rate =
+                  (received - windowStart) *
+                  1000 ~/
+                  (clock.elapsedMilliseconds + 1);
+              if (rate < _slowBytesPerSecond && sources.slow(rate)) {
+                throw _SlowSourceException(rate);
+              }
+              clock.reset();
+              windowStart = received;
+            }
           }
         } finally {
           await handle.close();
@@ -937,6 +1127,26 @@ class ReleaseUpdates extends ChangeNotifier {
         if (_disposed || error is _DownloadCanceledException) {
           throw const _DownloadCanceledException();
         }
+        log('update_source_failed', {
+          'source': source,
+          ...updateFailure(error),
+          if (error is _SlowSourceException) ...{
+            'reason': 'slow',
+            'kbps': error.rate * 8 ~/ 1000,
+          },
+          if (error is _RetryableDownloadException &&
+              !error.message.contains('HTTP'))
+            'reason': 'incomplete',
+        });
+        if (error is _SlowSourceException) continue;
+        if (!sources.isEmpty) {
+          // Another source first. Wait only after all of them failed.
+          if (!_isRetryable(error)) {
+            if (sources.drop()) continue;
+            rethrow;
+          }
+          if (sources.failed()) continue;
+        }
         if (!_isRetryable(error) || retries >= _retryBackoffs.length) {
           rethrow;
         }
@@ -947,18 +1157,27 @@ class ReleaseUpdates extends ChangeNotifier {
     }
   }
 
+  String _sourceName(Uri? source) => source != null
+      ? updateSource(source)
+      : _customBaseUri != null
+      ? 'custom'
+      : 'github';
+
   Future<http.StreamedResponse> _assetResponse(
     String tag,
     String filename, {
     Map<String, String> headers = const {},
     Set<int> acceptedStatuses = const {200},
+    Uri? source,
   }) async {
-    var uri = _customBaseUri != null
-        ? _customUri('releases/download/$tag/$filename')
-        : Uri.https(
-            'github.com',
-            '/$_repository/releases/download/$tag/$filename',
-          );
+    var uri =
+        source ??
+        (_customBaseUri != null
+            ? _customUri('releases/download/$tag/$filename')
+            : Uri.https(
+                'github.com',
+                '/$_repository/releases/download/$tag/$filename',
+              ));
     for (var hop = 0; hop < 5; hop++) {
       final request = http.Request('GET', uri)
         ..followRedirects = false
@@ -981,7 +1200,10 @@ class ReleaseUpdates extends ChangeNotifier {
         throw StateError('Update asset returned HTTP ${response.statusCode}');
       }
       final next = uri.resolve(location);
-      final allowedRedirect = _customBaseUri != null
+      // A signed checksum protects the package wherever a mirror stores it.
+      final allowedRedirect = source != null
+          ? next.scheme == 'https' && next.userInfo.isEmpty
+          : _customBaseUri != null
           ? next.scheme == _customBaseUri.scheme &&
                 next.host == _customBaseUri.host &&
                 next.port == _customBaseUri.port &&

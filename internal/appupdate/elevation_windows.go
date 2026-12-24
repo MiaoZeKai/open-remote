@@ -162,6 +162,9 @@ func officialChecksum(version, digest string) error {
 		}
 		return nil
 	}}
+	if signedChecksum(context.Background(), &client, feedURLs, feedKey, version, digest) == nil {
+		return nil
+	}
 	return verifyChecksum(context.Background(), &client, "https://github.com/pepedd864/open-remote-releases/releases/download/v"+version+"/SHA256SUMS.txt", digest, 500*time.Millisecond)
 }
 

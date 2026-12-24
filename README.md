@@ -26,17 +26,17 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-![A device page with one-click desktop access, tools and quick launch](assets/screenshots/zh/desktop-device.webp)
+![A device page with one-click desktop access, tools and quick launch](assets/screenshots/en/desktop-device.webp)
 
 OpenRemote is an open-source remote desktop for macOS, Windows, Linux, Android, iOS and the web. Two devices on the same network can pair and connect without an account or a server. To reach your computers from elsewhere, host the server yourself.
 
 > [!NOTE]
-> OpenRemote is under active development and has not reached 1.0. Update both devices together where you can. The interface is available in English and Chinese. The screenshots currently show the Chinese version.
+> OpenRemote is under active development and has not reached 1.0. Update both devices together where you can. The interface is available in English and Chinese.
 
 > [!WARNING]
 > **Security notice: remote access gives the other side control of your computer. Read this before you start.**
 >
-> - **Download only from the official source.** Installers are published only at [open-remote-releases](https://github.com/pepedd864/open-remote-releases/releases/latest). Do not install copies from chat groups, file-sharing sites or other people. They may contain a backdoor.
+> - **Download only from the official source.** Installers are published only at [open-remote-releases](https://github.com/pepedd864/open-remote-releases/releases/latest) and on our official [CNB mirror](https://cnb.cool/openremote-app/open-remote-release/-/releases). Do not install copies from chat groups, file-sharing sites or other people. They may contain a backdoor.
 > - **Always use HTTPS when self-hosting.** HTTP sends passwords and sign-in tokens in plain text. Anyone on the same network may capture them and take over your devices. Use HTTP only for local testing, and do not patch out the client's restriction.
 > - **Do not use a stranger's server.** Its administrator can see your account, devices and connection records. A malicious server may also impersonate your devices.
 > - **Never let a stranger control your device.** Anyone claiming to be support, the police or your bank who asks you to install software, share a code or approve a pairing may be a scammer.
@@ -47,7 +47,7 @@ OpenRemote is an open-source remote desktop for macOS, Windows, Linux, Android, 
 > [!WARNING]
 > **安全提示：远程控制权限等于把电脑交给对方，请先读完再使用。**
 >
-> - **只从官方渠道下载。** 安装包只在 [open-remote-releases](https://github.com/pepedd864/open-remote-releases/releases/latest) 发布。不要安装群文件、网盘或他人转发的安装包，它们可能被植入后门。
+> - **只从官方渠道下载。** 安装包只在 [open-remote-releases](https://github.com/pepedd864/open-remote-releases/releases/latest) 和官方国内镜像 [CNB](https://cnb.cool/openremote-app/open-remote-release/-/releases) 发布。不要安装群文件、网盘或他人转发的安装包，它们可能被植入后门。
 > - **自建服务必须使用 HTTPS。** HTTP 会明文传输密码和登录凭证，同一网络里的人可能截获并控制你的设备。HTTP 只用于本机调试，不要为了省事改掉客户端的限制。
 > - **不要使用陌生人提供的服务器。** 服务器管理员能看到账号、设备和连接记录，恶意服务器还可能冒充你的设备。
 > - **不要让陌生人远程控制。** 自称客服、警察或银行人员，要求你安装软件、提供验证码或确认配对的，都可能是诈骗。
@@ -59,8 +59,10 @@ OpenRemote is an open-source remote desktop for macOS, Windows, Linux, Android, 
 
 **Remote desktop**
 
-- Native screen capture with hardware encoding and decoding. H.264, H.265 and AV1 are negotiated according to what both devices support.
-- Direct connections whenever the network allows, with automatic fallback to your relay.
+- Native screen capture with hardware encoding and decoding. H.264, H.265 and AV1 are negotiated according to what both devices support, and you can choose the encoder and decoder yourself.
+- Fit the picture to the window or show it at actual size. A resolution you pick by hand stays put when the network slows down.
+- The last frame stays on screen while a dropped connection recovers.
+- Direct connections whenever the network allows, with automatic fallback to your relay. If a connection fails, the app explains why.
 - Multiple monitors, separate windows for individual remote apps, and virtual displays for computers without a screen.
 - System audio, clipboard sync and remote microphone.
 
@@ -76,12 +78,14 @@ OpenRemote is an open-source remote desktop for macOS, Windows, Linux, Android, 
 
 - Direct touch or pointer mode, with an on-screen mouse and keyboard.
 - Custom key layouts, including a WASD preset for games.
+- Control a Windows computer with a game controller connected to your phone. A test page shows every button and stick.
 - External keyboard and mouse support.
 
 **Under your control**
 
 - Paired LAN devices and verified devices bound to the same account can connect without a prompt. Remote assistance still requires approval.
 - Hide the remote screen while you work and lock it when you leave.
+- On Windows, the system helper lets you operate the lock screen, sign-in screen and administrator prompts remotely.
 - Self-hosted accounts, signaling and relay, with a web admin console.
 
 Available features depend on the two platforms involved. See [Platform support](#platform-support).
@@ -90,44 +94,54 @@ Available features depend on the two platforms involved. See [Platform support](
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/zh/desktop-lan-pairing.webp" alt="Pairing with a nearby device on the local network"></td>
-    <td width="50%"><img src="assets/screenshots/zh/windows-assistance.webp" alt="Remote assistance with a device ID and verification code"></td>
+    <td width="50%"><img src="assets/screenshots/en/desktop-session.webp" alt="A remote session on macOS with the control centre open"></td>
+    <td width="50%"><img src="assets/screenshots/en/desktop-files.webp" alt="Transferring files between two computers"></td>
   </tr>
   <tr>
-    <td align="center">macOS · LAN pairing</td>
-    <td align="center">Windows · Remote assistance</td>
+    <td align="center">Remote session</td>
+    <td align="center">File transfer</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/screenshots/en/desktop-lan-pairing.webp" alt="Pairing with a nearby device on the local network"></td>
+    <td width="50%"><img src="assets/screenshots/en/desktop-assistance.webp" alt="Remote assistance with a device ID and verification code"></td>
+  </tr>
+  <tr>
+    <td align="center">LAN pairing</td>
+    <td align="center">Remote assistance</td>
   </tr>
 </table>
 
 <table>
   <tr>
-    <td width="25%"><img src="assets/screenshots/zh/ios-devices.webp" alt="Device list on iPhone"></td>
-    <td width="25%"><img src="assets/screenshots/zh/ios-session-menu.webp" alt="Session menu on iPhone"></td>
-    <td width="25%"><img src="assets/screenshots/zh/ios-game-keys.webp" alt="WASD game keys on iPhone"></td>
-    <td width="25%"><img src="assets/screenshots/zh/ios-key-editor.webp" alt="Key layout editor on iPhone"></td>
+    <td width="25%"><img src="assets/screenshots/en/phone-devices.webp" alt="Device list on a phone"></td>
+    <td width="25%"><img src="assets/screenshots/en/phone-session-menu.webp" alt="Session menu on a phone"></td>
+    <td width="25%"><img src="assets/screenshots/en/phone-key-editor.webp" alt="Key layout editor on a phone"></td>
+    <td width="25%"><img src="assets/screenshots/en/phone-gamepad.webp" alt="Controller test page on a phone"></td>
   </tr>
   <tr>
     <td align="center">Devices</td>
     <td align="center">Session menu</td>
-    <td align="center">Game keys</td>
     <td align="center">Layout editor</td>
+    <td align="center">Controller test</td>
   </tr>
 </table>
 
-![Android in landscape with the WASD layout and mouse controls](assets/screenshots/zh/android-game-keys.webp)
+![A phone in landscape with the WASD layout](assets/screenshots/en/phone-game-keys.webp)
 
-<sub>Desktop windows were captured on macOS and Windows hardware. The four portrait shots show the app in the iOS Simulator. The landscape shot shows it in the Android Emulator. Devices are examples, and session screens use the built-in offline demo.</sub>
+<sub>Desktop screenshots come from the macOS app. Phone screenshots come from the full app in the iOS Simulator. Device names, codes and files are examples, and session pictures use the built-in offline demo.</sub>
 
 ## Platform support
 
 | Platform | Control other devices | Be controlled | Package |
 | --- | :---: | :---: | --- |
-| macOS 12 or later | ✅ | ✅ | Apple silicon |
-| Windows | ✅ | ✅ | x64 |
+| macOS 12 or later | ✅ | ✅ | Apple silicon `.dmg` or `.zip` |
+| Windows | ✅ | ✅ | x64 installer or portable `.zip` |
 | Linux | ✅ | ✅ X11 only | x64 `.deb` |
 | Android 7.0 or later | ✅ | — | APK |
 | iOS / iPadOS 15 or later | ✅ | — | Unsigned IPA, requires your own signing |
 | Web | ✅ | — | Served by your own server |
+
+The controller feature works from Android, iPhone and iPad to Windows. The computer needs a controller driver, which the app offers to install.
 
 Linux is the newest desktop platform and has had less testing than macOS and Windows.
 
@@ -135,12 +149,14 @@ Linux is the newest desktop platform and has had less testing than macOS and Win
 
 ### Install
 
-Download the package for your platform from [Releases](https://github.com/pepedd864/open-remote-releases/releases/latest). On macOS, you can also use Homebrew:
+Download the package for your platform from [Releases](https://github.com/pepedd864/open-remote-releases/releases/latest). If GitHub is slow from mainland China, use the [CNB mirror](https://cnb.cool/openremote-app/open-remote-release/-/releases), available from 0.4.0. In-app updates pick a source that works. On macOS, you can also use Homebrew:
 
 ```sh
 brew tap pepedd864/open-remote https://github.com/pepedd864/open-remote-releases.git
 brew install --cask open-remote
 ```
+
+The Windows installer needs administrator approval and installs the system helper by default. Clear the checkbox if you do not want it.
 
 ### Connect on your local network
 
@@ -153,9 +169,23 @@ No account or server is needed.
 
 Pairing grants desktop, file and terminal access without further approval, even after signing out. Only pair devices you trust. To revoke access, open device information and unpair at the bottom. Disabling discovery keeps existing pairings.
 
+### Connect over an overlay network
+
+If both devices have joined the same overlay network, they can pair directly. No OpenRemote account or server is needed.
+
+1. On the computer being controlled, open **LAN pairing → Pairing code and address** and switch to its overlay network address.
+2. On the other device, choose **Enter host address** and type that address and port, or scan the code with your phone.
+3. Check the six digits and confirm on both devices.
+
+Overlay networks do not carry device discovery, so the computer will not appear under nearby devices. Once paired, it stays in your device list and the app picks the address that works.
+
+Pairing over a public IP address is off by default. The switch is under **Settings → Security** on the computer being controlled. Turning it on may expose the pairing port to the internet, so enable it only when you need it.
+
 ### Connect from anywhere
 
 [Set up a server](#self-hosting), enter its address in OpenRemote on each device and sign in to the same account. Your computers then appear in the device list.
+
+Released apps come with a server address filled in. That server handles sign-in and signaling but provides no relay, so it only works when the two devices can connect directly. Host your own server for a relay and full control of your data.
 
 ## Self-hosting
 
@@ -193,6 +223,8 @@ The admin console is at `https://<your-domain>/admin`. List administrator emails
 
 Upgrading from an older server? Settings now use the `OPENREMOTE_` prefix and the old names are no longer read. Rename them to match [`.env.example`](deploy/.env.example) and keep their values.
 
+By default the server accepts up to 1024 accounts and 1024 long-lived connections. Change this with `MAX_ACCOUNTS` and `MAX_CONNECTIONS` in `.env`. A single account or public IP address can use at most a quarter of the connections.
+
 The server records source IP addresses for sign-ins and connections. Audit records are kept for 90 days by default. Tell your users about this if you run a server for other people.
 
 Account wallpaper thumbnail uploads are off by default. Administrators can enable them under Settings in `/admin` after informing users and obtaining consent. When disabled, the server ignores new uploads. Existing thumbnails can still be viewed or deleted. The client only reads wallpaper for account uploads when the server explicitly allows it. Thumbnail sharing between paired LAN devices is independent of this setting.
@@ -202,7 +234,6 @@ Account wallpaper thumbnail uploads are off by default. Administrators can enabl
 By default the server shows a status page at `/`. The admin console at `/admin` works independently. To serve the browser client, run these commands from the repository root with Flutter installed.
 
 ```sh
-./scripts/fetch-fonts.sh
 (cd apps/openremote && flutter pub get --enforce-lockfile)
 ./scripts/build-web.sh
 test -s .build/web/index.html
@@ -287,7 +318,6 @@ go run ./cmd/open-remote signal -account-dir .build/accounts
 For the macOS client, open another terminal at the repository root.
 
 ```sh
-./scripts/fetch-fonts.sh
 cd apps/openremote
 flutter pub get --enforce-lockfile
 flutter run -d macos
@@ -295,13 +325,13 @@ flutter run -d macos
 
 **Windows x64** requires a separate Go helper for remote sessions. Run `go build -o .build/open-remote-windows.exe ./cmd/open-remote` from the repository root on Windows before `flutter run -d windows` in `apps/openremote`.
 
-See the [platform build guide](docs/BUILD.md) for Windows and Linux FFmpeg SDKs, mobile core libraries, web builds and test setup. After fetching fonts and dependencies, run `go test ./...` and `./scripts/test-packages.sh` from the root, then `flutter test --no-pub` from `apps/openremote`.
+See the [platform build guide](docs/BUILD.md) for Windows and Linux FFmpeg SDKs, mobile core libraries, web builds and test setup. After fetching dependencies, run `go test ./...` and `./scripts/test-packages.sh` from the root, then `flutter test --no-pub` from `apps/openremote`.
 
 ## Contributing
 
 Bug reports, feature ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before you start. For larger changes, open an issue first so the approach can be discussed.
 
-When reporting a bug, include the app version and operating system of both devices. Remove device IDs, codes and private content from screenshots and logs.
+You can open an issue from **Help & feedback** in the app menu, or in **Me** on a phone. When reporting a bug, include the app version and operating system of both devices. Remove device IDs, codes and private content from screenshots and logs.
 
 ## License
 
@@ -309,4 +339,4 @@ The original portions of OpenRemote are licensed under the [GNU General Public L
 
 Preserve copyright notices and the author attribution specified in [NOTICE](NOTICE). When distributing a modified version, mark changes and dates and license the entire covered work under GPLv3. When distributing binaries, provide complete Corresponding Source for the actual build under section 6. Network interaction alone, without transfer of a copy, does not trigger this requirement. Assess code delivered to browsers separately. See the [redistribution checklist](docs/open-source-release.md).
 
-Third-party components keep their own licenses. See [THIRD_PARTY.md](THIRD_PARTY.md).
+The apps use your system fonts. The web client includes a reduced Noto Sans SC, and the terminal includes JetBrains Mono, both under OFL-1.1. Third-party components keep their own licenses. See [THIRD_PARTY.md](THIRD_PARTY.md).
