@@ -22,7 +22,7 @@ func TestRefusedUpgradeNamesItsReason(t *testing.T) {
 		code    string
 		text    string
 	}{
-		"full": {func(w http.ResponseWriter, r *http.Request) { full.upgrade(w, r) }, sigproto.ErrServerFull, "服务器连接数已满，请稍后再试"},
+		"full": {func(w http.ResponseWriter, r *http.Request) { full.upgrade(w, r, "") }, sigproto.ErrServerFull, "服务器连接数已满，请稍后再试"},
 		"proxy": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) },
 			sigproto.ErrServerUnavailable, "服务器暂时不可用，请稍后再试（HTTP 502）"},
 	} {

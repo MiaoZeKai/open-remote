@@ -26,7 +26,7 @@ func (b *broker) accountDisplayHost(w http.ResponseWriter, r *http.Request) {
 		accountError(w, 401, "请在本机登录后使用无线副屏")
 		return
 	}
-	p, closeConn := b.upgrade(w, r)
+	p, closeConn := b.upgrade(w, r, owner.User)
 	if p == nil {
 		return
 	}
