@@ -176,6 +176,8 @@ bool IsModifierKeySym(uint32_t ks) {
   }
 }
 
+}  // namespace
+
 std::vector<uint32_t> DecodeUtf8(const std::string& utf8) {
   std::vector<uint32_t> out;
   size_t i = 0;
@@ -202,8 +204,6 @@ std::vector<uint32_t> DecodeUtf8(const std::string& utf8) {
   }
   return out;
 }
-
-}  // namespace
 
 struct X11Input::Impl {
   std::mutex mu;

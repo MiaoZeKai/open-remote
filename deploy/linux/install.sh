@@ -6,7 +6,7 @@
 
 set -euo pipefail
 
-# Open Remote Linux Host (X11) installer for the .tar.gz bundle.
+# Open Remote Linux Host (X11 or Wayland) installer for the .tar.gz bundle.
 # Usage:
 #   ./install.sh [--user | --system] [--no-service]
 #   ./install.sh --uninstall [--user | --system]
@@ -40,11 +40,13 @@ if [ "$MODE" = "system" ]; then
   LIB_DIR="/usr/local/lib/open-remote"
   DOC_DIR="/usr/local/share/doc/open-remote-linux-host"
   UNIT_DIR="/usr/lib/systemd/user"
+  RULES_DIR="/etc/udev/rules.d"
 else
   BIN_DIR="${HOME}/.local/bin"
   LIB_DIR="${HOME}/.local/lib/open-remote"
   DOC_DIR="${HOME}/.local/share/doc/open-remote-linux-host"
   UNIT_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
+  RULES_DIR=""
 fi
 
 UNIT_FILE="${UNIT_DIR}/open-remote-host.service"
@@ -55,6 +57,10 @@ if [ "$UNINSTALL" -eq 1 ]; then
   fi
   rm -f "${BIN_DIR}/open-remote" "${UNIT_FILE}"
   rm -rf "${LIB_DIR}" "${DOC_DIR}"
+  if [ -n "${RULES_DIR}" ]; then
+    rm -f "${RULES_DIR}/60-openremote.rules"
+    command -v udevadm >/dev/null 2>&1 && udevadm control --reload-rules >/dev/null 2>&1 || true
+  fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
@@ -82,10 +88,18 @@ fi
 if [ -f "${SCRIPT_DIR}/THIRD_PARTY_LICENSES.txt" ]; then
   install -m 0644 "${SCRIPT_DIR}/THIRD_PARTY_LICENSES.txt" "${DOC_DIR}/THIRD_PARTY_LICENSES.txt"
 fi
+if [ -f "${SCRIPT_DIR}/60-openremote.rules" ]; then
+  if [ -n "${RULES_DIR}" ] && [ -w "${RULES_DIR}" ]; then
+    install -m 0644 "${SCRIPT_DIR}/60-openremote.rules" "${RULES_DIR}/60-openremote.rules"
+    command -v udevadm >/dev/null 2>&1 && udevadm control --reload-rules >/dev/null 2>&1 || true
+  else
+    echo "Install the gamepad udev rule (needs root): sudo install -m 0644 ${SCRIPT_DIR}/60-openremote.rules /etc/udev/rules.d/60-openremote.rules && sudo udevadm control --reload-rules"
+  fi
+fi
 
 cat > "${UNIT_FILE}" <<EOF
 [Unit]
-Description=Open Remote Linux Host (X11)
+Description=Open Remote Linux Host (X11 or Wayland)
 After=graphical-session.target network-online.target
 Wants=network-online.target
 
