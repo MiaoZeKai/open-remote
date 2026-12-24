@@ -10,6 +10,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:openremote_app/logging/ui_jank_monitor.dart';
 import 'package:openremote_app/logging/export.dart';
+import 'package:openremote_app/logging/update_events.dart';
 import 'package:openremote_native/diagnostic_io.dart';
 
 void main() {
@@ -31,6 +32,32 @@ void main() {
     final data = utf8.decode(zip.findFile('app-10-20260102.jsonl')!.content);
     final values = LineSplitter.split(data).map((s) => jsonDecode(s)['kv']['codec']);
     expect(values, [...valid, null, null, null]);
+  });
+
+  test('update events export the source by name only', () {
+    final dir = Directory.systemTemp.createTempSync();
+    addTearDown(() => dir.deleteSync(recursive: true));
+    String row(Map<String, Object> kv) => jsonEncode({
+      'ts': '2026-01-02T00:00:00Z',
+      'ev': 'update_source_failed',
+      'kv': kv,
+    });
+    final file = File('${dir.path}/app-10-20260102.jsonl');
+    file.writeAsStringSync(
+      '${[
+        row({'source': 'cnb', 'reason': 'http', 'status': 404}),
+        row({'source': 'nas.example.org', 'reason': 'https://nas.example.org/a', 'code': '/home/alice', 'version': '1.2.3 alice'}),
+      ].join('\n')}\n',
+    );
+    final zip = ZipDecoder().decodeBytes(buildBundle(dir.path, {}, null).bytes);
+    final data = utf8.decode(zip.findFile('app-10-20260102.jsonl')!.content);
+    expect(LineSplitter.split(data).map((s) => jsonDecode(s)['kv']), [
+      {'status': 404, 'source': 'cnb', 'reason': 'http'},
+      <String, Object>{},
+    ]);
+    const custom = SocketException('Failed host lookup: nas.example.org');
+    expect(updateFailure(custom), {'reason': 'dns'});
+    expect(updateSource(Uri.parse('https://nas.example.org/x')), 'other');
   });
 
   test('one 300ms launch hitch or four janks, at most one burst per 2s', () {

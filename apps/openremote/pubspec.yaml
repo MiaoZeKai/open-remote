@@ -6,7 +6,7 @@
 name: openremote_app
 description: OpenRemote 远程 desktop and mobile app.
 publish_to: none
-version: 0.3.4+120
+version: 0.4.0+121
 
 environment:
   sdk: ^3.14.0
@@ -36,6 +36,7 @@ dependencies:
     path: ../../packages/openremote_client
   mobile_scanner: ^7.5.0
   nsd: ^5.0.1
+  cryptography: ^2.9.0
 
 dev_dependencies:
   flutter_test:

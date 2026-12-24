@@ -30,8 +30,9 @@ void main() {
       expect(texts['AirHand'], contains('sqlpxc'));
       expect(texts['Snug'], contains('AoyamaShou'));
       expect(texts['openuur'], contains('Jel1ySpot'));
-      expect(texts['Go, Pion & MttVDD'], contains('github.com/pion/webrtc'));
-      expect(texts['HarmonyOS-Sans'], contains('Huawei Device'));
+      final native = texts['Go, Pion, MttVDD & ViGEm'];
+      expect(native, contains('github.com/pion/webrtc'));
+      expect(native, contains('ViGEmBus 1.22.0'));
       expect(texts['JetBrains Mono'], contains('SIL Open Font License'));
       expect(texts['xterm.js'], contains('Christopher Jeffrey'));
       expect(
@@ -74,7 +75,6 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text(attributionPhrase), findsOneWidget);
-        expect(find.textContaining('HarmonyOS Sans'), findsNothing);
         expect(find.text(phone ? 'GPLv3' : '·  GPLv3'), findsOneWidget);
         expect(find.textContaining('GPL-3.0-only'), findsNothing);
         expect(find.text('GitHub'), findsOneWidget);
@@ -97,7 +97,7 @@ void main() {
         expect(header, contains('\nGPLv3\n'));
         expect(header, isNot(contains('GPL-3.0-only')));
         expect(header, contains(sourceUrl));
-        expect(header, contains('Uses HarmonyOS Sans fonts'));
+        expect(header, isNot(contains('fonts')));
         final bar = find.descendant(of: page, matching: find.byType(AppBar));
         expect(tester.getSize(bar).height, phone ? ORHeaderSize.compact : 56);
         expect(Theme.of(tester.element(bar)).appBarTheme.centerTitle, isTrue);

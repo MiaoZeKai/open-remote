@@ -52,16 +52,6 @@ cp deploy/linux/openremote-desktop.service "$stage/"
 cp deploy/linux/openremote-desktop.service "$deb/usr/lib/systemd/user/"
 cp deploy/linux/org.openremote.desktop.desktop "$deb/usr/share/applications/"
 cp "$stage/data/openremote.png" "$deb/usr/share/icons/hicolor/512x512/apps/org.openremote.desktop.png"
-# The shared UI uses HarmonyOS font assets on other platforms. Leave Linux
-# font selection to fontconfig and the distribution's installed CJK fonts.
-python3 - "$stage/data/flutter_assets" <<'PY'
-import json,sys,pathlib
-assets=pathlib.Path(sys.argv[1])
-p=assets/'FontManifest.json'
-fonts=json.loads(p.read_text())
-p.write_text(json.dumps([f for f in fonts if 'HarmonyOS' not in f['family']]))
-for f in assets.rglob('HarmonyOS*.ttf'): f.unlink()
-PY
 audit="$out/ldd.txt"
 : > "$audit"
 for file in "$stage/OpenRemote" "$stage/open-remote-linux-worker" "$stage"/{lib,ffmpeg/lib}/*.so*; do

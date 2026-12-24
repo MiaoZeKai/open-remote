@@ -7,7 +7,7 @@ Third-party materials retain their own licenses. See THIRD_PARTY.md.
 /* Colours follow packages/openremote_ui (ORColors light/dark, blue accent). */
 :root {
   color-scheme: light dark;
-  font: 14px/1.5 "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font: 14px/1.5 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --bg: #f2f4f7;
   --sidebar: #e8eaee;
   --surface: #fff;

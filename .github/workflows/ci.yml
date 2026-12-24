@@ -82,7 +82,6 @@ jobs:
       - name: Resolve locked dependencies and verify license bundles
         run: |
           go mod download
-          ./scripts/fetch-fonts.sh
           (cd apps/openremote && flutter pub get --enforce-lockfile)
           python3 scripts/license-bundles.py
           git diff --exit-code -- go.mod go.sum apps/openremote/pubspec.lock

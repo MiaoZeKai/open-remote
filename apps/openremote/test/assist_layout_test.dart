@@ -14,19 +14,13 @@ import 'package:openremote_client/openremote_client.dart';
 import 'package:openremote_ui/openremote_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'text_fonts.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUpAll(() async {
-    final text = FontLoader(ORTextStyles.fontFamily);
-    for (final name in ['Regular', 'Medium', 'Semibold', 'Bold']) {
-      text.addFont(
-        rootBundle.load(
-          'packages/openremote_ui/assets/fonts/HarmonyOS_SansSC_$name.ttf',
-        ),
-      );
-    }
-    await text.load();
+    await loadTextFonts();
     await (FontLoader('packages/cupertino_icons/CupertinoIcons')..addFont(
           rootBundle.load('packages/cupertino_icons/assets/CupertinoIcons.ttf'),
         ))

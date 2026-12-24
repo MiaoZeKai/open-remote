@@ -82,6 +82,22 @@ android {
     }
 }
 
+// Plugins ship libraries for every ABI. Without Flutter and the viewer core
+// next to them they are dead weight, and let the app install where it cannot run.
+providers.gradleProperty("target-platform").orNull?.let { platforms ->
+    val abis = mapOf(
+        "android-arm" to "armeabi-v7a",
+        "android-arm64" to "arm64-v8a",
+        "android-x64" to "x86_64",
+    )
+    val wanted = platforms.split(',').mapNotNull { abis[it.trim()] }
+    androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+        (abis.values + "x86" - wanted.toSet()).forEach {
+            variant.packaging.jniLibs.excludes.add("lib/$it/**")
+        }
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

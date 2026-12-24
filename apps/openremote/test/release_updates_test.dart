@@ -16,6 +16,8 @@ import 'package:openremote_app/release_installer.dart';
 import 'package:openremote_app/release_updates.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import 'unsigned_feed.dart';
+
 Map<String, Object> release(
   String tag, {
   bool preview = false,
@@ -41,7 +43,7 @@ ReleaseUpdates updater(
   Future<void> Function(Duration)? retryDelay,
   Future<bool> Function(Uri)? openExternalUrl,
 }) => ReleaseUpdates(
-  client: client,
+  client: UnsignedFeed(client),
   installedBuild: () async => PackageInfo(
     appName: 'OpenRemote',
     packageName: 'org.openremote.app',

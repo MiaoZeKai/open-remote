@@ -65,17 +65,12 @@ extension AppStateAuth on AppState {
       _invalidateDirectory();
       if (available) {
         unawaited(refreshDevices());
+        // The replaced socket reports nothing; the new one reports when ready.
+        _pushOnline = false;
         client.reconnectPresence();
       }
     });
-    // The server pushes device changes over presence; polling is a fallback
-    // (e.g. a server without pushes, or while presence reconnects).
-    _poll = Timer.periodic(const Duration(seconds: 30), (_) {
-      unawaited(refreshDevices());
-      unawaited(refreshNotifications());
-      unawaited(refreshAssistSettings(silent: true));
-      unawaited(refreshFavorites(silent: true));
-    });
+    _poll = Timer.periodic(const Duration(seconds: 30), (_) => _pollAccount());
     // Report this device online; refresh when it comes up so it shows at once.
     _hostWanted = true;
     unawaited(_startHost());
@@ -83,6 +78,26 @@ extension AppStateAuth on AppState {
     unawaited(_startFilesHost(filesEpoch));
     unawaited(_startTerminal());
     unawaited(_startPresence());
+  }
+
+  /// The server pushes account changes over presence, so while that is up a full
+  /// read is only a safety net. Otherwise each tick reads what is not pushed or
+  /// failed last time. Browsers cannot detect a dead socket and always poll.
+  void _pollAccount() {
+    final full = kIsWeb || !_pushOnline || --_ticksToFullPoll <= 0;
+    if (full) _ticksToFullPoll = AppState._fullPollTicks + Random().nextInt(5);
+    if (full || _account == null || _deviceSyncFailure != null) {
+      unawaited(refreshDevices());
+    }
+    if (full || _notificationsFailed) unawaited(refreshNotifications());
+    // A daily code expires by the clock, without a push.
+    if (full || _assistError != null || _assistSettings?.refreshPolicy == 'daily') {
+      unawaited(refreshAssistSettings(silent: true));
+    }
+    // Favorites belong to other accounts, whose online state is not pushed.
+    if (full || _favoritesError != null || _favorites.isNotEmpty) {
+      unawaited(refreshFavorites(silent: true));
+    }
   }
 
   /// A desktop paired with a phone learns its server only after the approved
@@ -146,6 +161,7 @@ extension AppStateAuth on AppState {
         client.session?.token != session.token) {
       return;
     }
+    _pushOnline = false;
     client.startPresence(
       software: software,
       onDeviceUpdate: software?.canUpdate == true
@@ -162,6 +178,7 @@ extension AppStateAuth on AppState {
           : (tool) => unawaited(deviceTools.handle(tool)),
       onState: (online) {
         if (_disposed || _quitting || client.session?.token != session.token) return;
+        _pushOnline = online;
         _wallpaperUpload.online = online;
         if (online) client.setLanBusy(_incoming?.local == true);
         if (!online) {

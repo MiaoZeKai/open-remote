@@ -56,6 +56,9 @@ http.Client createHttpClient(
   ProxySettings proxy,
 ) {
   final client = HttpClient()
+    // Outlast the 30-second fallback poll, so it reuses its connection instead
+    // of repeating the TLS handshake. Stay below the usual 60-second server limit.
+    ..idleTimeout = const Duration(seconds: 45)
     ..findProxy = (uri) => resolveHttpProxy(uri, isPrivateHost, proxy);
   return IOClient(client);
 }

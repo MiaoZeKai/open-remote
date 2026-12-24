@@ -9,8 +9,7 @@
   uvx --with fonttools python scripts/make-web-fonts.py NotoSansSC[wght].ttf
 
 Source: https://github.com/google/fonts/tree/main/ofl/notosanssc (OFL-1.1).
-HarmonyOS Sans, which the apps bundle, may not be modified, so the web client
-uses Noto instead. Rarer characters come from the slices build-web.sh adds.
+The apps use system fonts, which a browser cannot read. Rarer characters come from the slices build-web.sh adds.
 """
 import pathlib
 import sys
@@ -21,7 +20,7 @@ from fontTools.varLib.instancer import instantiateVariableFont
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "apps/openremote/web_fonts"
-# HarmonyOS Sans SC line metrics per em, so text keeps its place on the page.
+# Line metrics per em, so text keeps its place on the page.
 ASCENT, DESCENT = 0.928, 0.244
 
 

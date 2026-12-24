@@ -4,7 +4,6 @@
 // Third-party materials retain their own licenses. See THIRD_PARTY.md.
 
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:openremote_app/main.dart';
@@ -22,18 +21,12 @@ import 'package:openremote_client/openremote_client.dart';
 import 'package:openremote_ui/openremote_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'text_fonts.dart';
+
 const _phone = Size(360, 792);
 
 Future<void> _loadAppFonts() async {
-  final font = FontLoader(ORTextStyles.fontFamily);
-  for (final weight in ['Regular', 'Medium', 'Semibold', 'Bold']) {
-    font.addFont(
-      rootBundle.load(
-        'packages/openremote_ui/assets/fonts/HarmonyOS_SansSC_$weight.ttf',
-      ),
-    );
-  }
-  await font.load();
+  await loadTextFonts();
 }
 
 Future<void> _bootPhone(WidgetTester tester, {Size size = _phone}) async {

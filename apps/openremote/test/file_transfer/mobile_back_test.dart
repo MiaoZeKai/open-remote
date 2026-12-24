@@ -11,6 +11,8 @@ import 'package:openremote_app/file_transfer/mobile_files_page.dart';
 import 'package:openremote_app/pages/session/remote_models.dart';
 import 'package:openremote_ui/openremote_ui.dart';
 
+import '../text_fonts.dart';
+
 class _Tree extends FileTransferService {
   _Tree()
     : super(
@@ -117,10 +119,7 @@ void main() {
     addTearDown(tester.view.reset);
     const out = String.fromEnvironment('TABLET_SCREENSHOTS');
     if (out.isNotEmpty) {
-      await (FontLoader(ORTextStyles.fontFamily)..addFont(
-            rootBundle.load('packages/openremote_ui/assets/fonts/HarmonyOS_SansSC_Regular.ttf'),
-          ))
-          .load();
+      await loadTextFonts();
       await (FontLoader(
         'MaterialIcons',
       )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();

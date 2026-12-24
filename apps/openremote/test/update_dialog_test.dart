@@ -24,6 +24,8 @@ import 'package:openremote_app/state.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:openremote_ui/openremote_ui.dart';
 
+import 'unsigned_feed.dart';
+
 class _PhoneUpdates extends ReleaseUpdates {
   _PhoneUpdates()
     : super(
@@ -317,7 +319,7 @@ void main() {
           version: '0.1.6',
           buildNumber: '93',
         ),
-        client: MockClient((request) async {
+        client: UnsignedFeed(MockClient((request) async {
           if (request.url.path.endsWith('update-feed.json')) {
             return http.Response.bytes(
               utf8.encode(
@@ -336,7 +338,7 @@ void main() {
           }
           assetRequests++;
           return http.Response('', 500);
-        }),
+        })),
         openExternalUrl: (uri) async {
           opened = uri;
           return true;
