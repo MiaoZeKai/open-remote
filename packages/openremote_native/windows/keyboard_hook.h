@@ -232,7 +232,10 @@ class KeyboardHook {
     if (vk >= 'A' && vk <= 'Z') return std::string("Key") + static_cast<char>(vk);
     if (vk >= '0' && vk <= '9') return std::string("Digit") + static_cast<char>(vk);
     if (vk >= VK_F1 && vk <= VK_F12) return "F" + std::to_string(vk - VK_F1 + 1);
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return "Numpad" + std::to_string(vk - VK_NUMPAD0);
     if (vk == VK_RETURN) return extended ? "NumpadEnter" : "Enter";
+    // Num Lock is not taken: this side must toggle too, because its state decides
+    // whether the keypad arrives here as digits or as arrows. The window sends it.
     static const std::map<DWORD, const char*> names{
         {VK_ESCAPE, "Escape"}, {VK_SPACE, "Space"}, {VK_BACK, "Backspace"}, {VK_TAB, "Tab"},
         {VK_UP, "ArrowUp"}, {VK_DOWN, "ArrowDown"}, {VK_LEFT, "ArrowLeft"}, {VK_RIGHT, "ArrowRight"},
@@ -241,6 +244,10 @@ class KeyboardHook {
         {VK_OEM_COMMA, "Comma"}, {VK_OEM_PERIOD, "Period"}, {VK_OEM_MINUS, "Minus"}, {VK_OEM_PLUS, "Equal"},
         {VK_OEM_3, "Backquote"}, {VK_OEM_1, "Semicolon"}, {VK_OEM_2, "Slash"}, {VK_OEM_4, "BracketLeft"},
         {VK_OEM_5, "Backslash"}, {VK_OEM_6, "BracketRight"}, {VK_OEM_7, "Quote"},
+        {VK_APPS, "ContextMenu"}, {VK_INSERT, "Insert"}, {VK_SNAPSHOT, "PrintScreen"},
+        {VK_ADD, "NumpadAdd"}, {VK_SUBTRACT, "NumpadSubtract"}, {VK_MULTIPLY, "NumpadMultiply"},
+        {VK_DIVIDE, "NumpadDivide"}, {VK_DECIMAL, "NumpadDecimal"},
+        {VK_SCROLL, "ScrollLock"}, {VK_PAUSE, "Pause"},
     };
     const auto it = names.find(vk);
     return it == names.end() ? std::string() : it->second;

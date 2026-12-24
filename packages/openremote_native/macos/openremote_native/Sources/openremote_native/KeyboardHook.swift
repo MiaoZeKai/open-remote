@@ -229,5 +229,8 @@ final class KeyboardHookChannel: NSObject {
     53: "Escape", 122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9",
     109: "F10", 103: "F11", 111: "F12", 115: "Home", 116: "PageUp", 117: "Delete", 119: "End", 121: "PageDown",
     123: "ArrowLeft", 124: "ArrowRight", 125: "ArrowDown", 126: "ArrowUp", 76: "NumpadEnter",
+    82: "Numpad0", 83: "Numpad1", 84: "Numpad2", 85: "Numpad3", 86: "Numpad4", 87: "Numpad5",
+    88: "Numpad6", 89: "Numpad7", 91: "Numpad8", 92: "Numpad9", 65: "NumpadDecimal",
+    67: "NumpadMultiply", 69: "NumpadAdd", 75: "NumpadDivide", 78: "NumpadSubtract", 71: "NumLock",
   ]
 }

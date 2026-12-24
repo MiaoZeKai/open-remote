@@ -19,6 +19,8 @@ String? remoteKeyCode(PhysicalKeyboardKey key) {
   }
   // F1…F12: HID 0x3a…0x45.
   if (usage >= 0x0007003a && usage <= 0x00070045) return 'F${usage - 0x0007003a + 1}';
+  // Keypad: HID 0x54…0x63 = / * - + Enter 1…9 0 .
+  if (usage >= 0x00070054 && usage <= 0x00070063) return _numpad[usage - 0x00070054];
   return _named[key];
 }
 
@@ -58,4 +60,12 @@ final _named = <PhysicalKeyboardKey, String>{
   PhysicalKeyboardKey.altRight: 'AltRight',
   PhysicalKeyboardKey.metaLeft: 'MetaLeft',
   PhysicalKeyboardKey.metaRight: 'MetaRight',
+  PhysicalKeyboardKey.numLock: 'NumLock',
 };
+
+/// Keypad block of HID usage page 7 (0x54…0x63), in usage order.
+const _numpad = <String>[
+  'NumpadDivide', 'NumpadMultiply', 'NumpadSubtract', 'NumpadAdd', 'NumpadEnter',
+  'Numpad1', 'Numpad2', 'Numpad3', 'Numpad4', 'Numpad5',
+  'Numpad6', 'Numpad7', 'Numpad8', 'Numpad9', 'Numpad0', 'NumpadDecimal',
+];
