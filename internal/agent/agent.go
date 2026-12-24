@@ -85,6 +85,8 @@ type Event struct {
 	Epoch           uint32                   `json:"epoch,omitempty"`
 	InstallDriver   bool                     `json:"installDriver,omitempty"`
 	Packet          []byte                   `json:"packet,omitempty"`
+	PadType         string                   `json:"padType,omitempty"`
+	Gamepad         *hostio.GamepadState     `json:"gamepad,omitempty"`
 	Route           string                   `json:"route,omitempty"`
 	Input           *hostio.Input            `json:"input,omitempty"`
 	Error           string                   `json:"error,omitempty"`
@@ -92,6 +94,7 @@ type Event struct {
 	SystemScale     int                      `json:"systemScale,omitempty"`
 	Scale           int                      `json:"scale,omitempty"`
 	Codec           string                   `json:"codec,omitempty"`
+	Backend         string                   `json:"backend,omitempty"`
 	AppID           string                   `json:"appId,omitempty"`
 	KnownIcons      []string                 `json:"knownIcons,omitempty"`
 
@@ -120,24 +123,30 @@ type hostSession struct {
 	multiScreenOpen chan struct{}
 	windowRemote    windowHost
 
-	approved         sigproto.Message
-	profile          sigproto.Profile
-	relayProfile     sigproto.Profile
-	videoCodec       string
-	videoStarted     bool
-	preparedPicture  *hostio.Frame
-	codecPreference  string
-	codecOptions     []hostio.VideoCodecOption
-	videoTracks      map[string]*webrtc.TrackLocalStaticSample
-	codecChange      *videoCodecChange
-	color            *colorSender
-	colorWake        <-chan time.Time
-	colorClosed      chan struct{}
-	startupAt        time.Time
-	startup          hostio.StartupTiming
-	startupReported  uint8
-	startupRequested bool
-	nativeInput      *hostio.NativeInputDiagnostics
+	approved        sigproto.Message
+	profile         sigproto.Profile
+	relayProfile    sigproto.Profile
+	videoCodec      string
+	videoStarted    bool
+	preparedPicture *hostio.Frame
+	codecPreference string
+	// The viewer's encoder backend for codecPreference, and the one in use.
+	backendPreference, videoBackend string
+	// What the host can encode with and its owner's choice (hostio.Approval).
+	encoders               []string
+	hostCodec, hostBackend string
+	codecOptions           []hostio.VideoCodecOption
+	softDecodeH265         bool // The viewer decodes H.265 on the CPU: only by request.
+	videoTracks            map[string]*webrtc.TrackLocalStaticSample
+	codecChange            *videoCodecChange
+	color                  *colorSender
+	colorWake              <-chan time.Time
+	colorClosed            chan struct{}
+	startupAt              time.Time
+	startup                hostio.StartupTiming
+	startupReported        uint8
+	startupRequested       bool
+	nativeInput            *hostio.NativeInputDiagnostics
 
 	pc             *webrtc.PeerConnection
 	activePeer     atomic.Pointer[webrtc.PeerConnection]
@@ -145,6 +154,8 @@ type hostSession struct {
 	audio          *webrtc.TrackLocalStaticSample
 	micAllowed     bool
 	microphone     *hostMicrophone
+	gamepadAllowed bool
+	gamepad        *hostGamepad
 	files          *sessionFiles
 	inputState     inputGate
 	notice         *controlEvents
@@ -237,6 +248,9 @@ type hostSession struct {
 }
 
 func (s *hostSession) close() {
+	if s.gamepad != nil {
+		s.gamepad.stop() // while its peer is still the active one
+	}
 	s.activePeer.Store(nil)
 	if s.files != nil {
 		s.files.mu.Lock()
@@ -678,6 +692,7 @@ func (w *hostWorker) runRequest(parent context.Context, request sigproto.Message
 		startup:        hostio.StartupTiming{ApprovalSent: approvalSent, Accepted: acceptedAt},
 		clipboardV2:    approval.ClipboardV2 && approved.Clipboard,
 		micAllowed:     approval.Microphone && approved.Mode == sigproto.ModeControl,
+		gamepadAllowed: approval.Gamepad && approved.Mode == sigproto.ModeControl,
 		profile:        profile,
 		relayProfile:   relayProfile,
 		rateBaseline:   initialBitrate,
@@ -687,6 +702,10 @@ func (w *hostWorker) runRequest(parent context.Context, request sigproto.Message
 		qualityCeiling: min(profile.MaxBitrate, hostio.DefaultVideoBitrate),
 		activeFPS:      profile.FPS,
 		displayWait:    displayWait,
+		encoders:       approval.Encoders,
+	}
+	if slices.Contains(approval.Encoders, approval.VideoEncoder) {
+		s.hostCodec, s.hostBackend = hostio.SplitCodecChoice(approval.VideoEncoder)
 	}
 	defer s.close()
 	s.diag.begin()
@@ -781,6 +800,12 @@ func (s *hostSession) setupPeer(receiver *filetransfer.Receiver, writeSignal fun
 	}
 	if s.micAllowed {
 		s.microphone, err = bindMicrophone(pc, s.events)
+		if err != nil {
+			return err
+		}
+	}
+	if s.gamepadAllowed {
+		s.gamepad, err = bindGamepad(pc, s.events, &s.activePeer)
 		if err != nil {
 			return err
 		}
@@ -903,6 +928,9 @@ func (s *hostSession) handlePeerState(state peerState) (bool, error) {
 			s.updatePath()
 			s.sampleDiagnostics(false)
 			s.events.recoveryFence(&s.inputState, false)
+			if s.gamepad != nil {
+				s.gamepad.fence(false)
+			}
 			s.events.send(Event{Kind: "recovered", Route: route(s.pc)})
 			if !s.windowRemote.mainPaused {
 				s.events.send(Event{Kind: "keyframe"})
@@ -976,6 +1004,9 @@ func (s *hostSession) fenceHandoff() {
 		pacer.pausePadding(true)
 	}
 	s.events.recoveryFence(&s.inputState, true)
+	if s.gamepad != nil {
+		s.gamepad.fence(true)
+	}
 	s.events.send(Event{Kind: "recovering"})
 	if s.microphone != nil {
 		s.microphone.stop()
@@ -1152,6 +1183,11 @@ func (s *hostSession) dispatchWorkerCommand(data []byte) error {
 	case "microphone-ready", "microphone-setup", "microphone-error":
 		if s.microphone != nil {
 			s.microphone.result(data)
+		}
+		return nil
+	case "gamepad-ready", "gamepad-setup", "gamepad-error", "gamepad-rumble":
+		if s.gamepad != nil {
+			s.gamepad.result(data)
 		}
 		return nil
 	case "color-lost", "codec-prepared", "codec-prepare-failed":

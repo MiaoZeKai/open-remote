@@ -155,6 +155,7 @@ extension _VirtualKeysEditor on _PhoneSessionPageState {
       cx: step(source.cx),
       cy: step(source.cy),
       scale: source.scale,
+      speed: source.speed,
       inputs: source.inputs,
       trigger: source.trigger,
       dpad: source.dpad,
@@ -920,6 +921,47 @@ class _VKInspector extends StatelessWidget {
         e.replace(next);
       });
 
+  /// A multiplier. One drag is one undo step.
+  Widget _slider(
+    ORTextStyles t, {
+    required Key key,
+    required String label,
+    required double min,
+    required double max,
+    required double value,
+    required VKControl Function(double value) apply,
+  }) => _VKGroup([
+    Row(
+      children: [
+        Expanded(
+          child: ORSlider(
+            key: key,
+            min: min,
+            max: max,
+            value: value,
+            semanticLabel: label,
+            onChanged: (value) {
+              final editor = session._vkEditor;
+              final first = editor != null && !editor.sliding;
+              editor?.sliding = true;
+              _edit(apply(value), checkpoint: first);
+            },
+            onChangeEnd: (_) => session._vkEditor?.sliding = false,
+          ),
+        ),
+        const SizedBox(width: 10),
+        SizedBox(
+          width: 36,
+          child: Text(
+            '${value.toStringAsFixed(1)}×',
+            textAlign: TextAlign.end,
+            style: t.label.copyWith(color: _Glass.secondary),
+          ),
+        ),
+      ],
+    ),
+  ], padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10));
+
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
@@ -962,39 +1004,29 @@ class _VKInspector extends StatelessWidget {
             onChanged: (dpad) => _edit(control.copyWith(dpad: dpad)),
           ),
         ],
+        if (control.type == VKType.wheel) ...[
+          _VKLabel(s.vkScrollSpeed),
+          _slider(
+            t,
+            key: const ValueKey('vk-speed'),
+            label: s.vkScrollSpeed,
+            min: VKControl.minSpeed,
+            max: VKControl.maxSpeed,
+            value: control.speed,
+            apply: (speed) => control.copyWith(speed: speed),
+          ),
+        ],
         if (control.type.resizable) ...[
           _VKLabel(s.vkSize),
-          _VKGroup([
-            Row(
-              children: [
-                Expanded(
-                  child: ORSlider(
-                    key: const ValueKey('vk-size'),
-                    min: VKControl.minScale,
-                    max: VKControl.maxScale,
-                    value: control.scale,
-                    semanticLabel: s.vkSize,
-                    onChanged: (scale) {
-                      final editor = session._vkEditor;
-                      final first = editor != null && !editor.sliding;
-                      editor?.sliding = true;
-                      _edit(control.copyWith(scale: scale), checkpoint: first);
-                    },
-                    onChangeEnd: (_) => session._vkEditor?.sliding = false,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                SizedBox(
-                  width: 36,
-                  child: Text(
-                    '${control.scale.toStringAsFixed(1)}×',
-                    textAlign: TextAlign.end,
-                    style: t.label.copyWith(color: _Glass.secondary),
-                  ),
-                ),
-              ],
-            ),
-          ], padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10)),
+          _slider(
+            t,
+            key: const ValueKey('vk-size'),
+            label: s.vkSize,
+            min: VKControl.minScale,
+            max: VKControl.maxScale,
+            value: control.scale,
+            apply: (scale) => control.copyWith(scale: scale),
+          ),
         ],
         if (bindable) ...[
           _VKLabel(s.vkLabel),

@@ -82,6 +82,20 @@ abstract final class ORRemote {
           (defaultTargetPlatform == TargetPlatform.iOS ||
               defaultTargetPlatform == TargetPlatform.android));
 
+  /// How this device can encode ("h264:amf") when controlled, and decode
+  /// ("h265:hardware", "h265:software") when controlling, best first.
+  static Future<({List<String> encoders, List<String> decoders})> videoCapabilities() async {
+    Map<Object?, Object?>? found;
+    try {
+      if (!kIsWeb) found = await _channel.invokeMethod<Map<Object?, Object?>>('videoCapabilities');
+    } on MissingPluginException {
+      // This platform does not report them.
+    }
+    List<String> list(String key) =>
+        found?[key] is List ? (found![key]! as List).whereType<String>().toList() : const [];
+    return (encoders: list('encoders'), decoders: list('decoders'));
+  }
+
   static void _listen() {
     if (_listening) return;
     _listening = true;
@@ -404,6 +418,7 @@ class ORRemoteViewer {
     bool observeStreamHealth = false,
     bool recovering = false,
     bool allowNativeVideo = false,
+    bool softwareDecode = false,
     bool? unifiedDetachedWindows,
   }) async {
     ORRemote._listen();
@@ -426,6 +441,7 @@ class ORRemoteViewer {
         if (observeStreamHealth) 'observeStreamHealth': true,
         if (recovering) 'recovering': true,
         if (allowNativeVideo) 'allowNativeVideo': true,
+        if (softwareDecode) 'softwareDecode': true,
         'unifiedDetachedWindows': ?unifiedDetachedWindows,
       },
     );
@@ -607,6 +623,9 @@ class ORRemoteViewer {
         'command': {'kind': 'unlock-request', 'unlock': request},
       });
 
+  /// Plugs, moves or unplugs the virtual controller on the remote computer.
+  void gamepad(Map<String, Object?> command) => _quality(command);
+
   void _quality(Map<String, Object?> command) =>
       _fire('viewerQuality', {'id': id, 'command': command});
 
@@ -667,8 +686,14 @@ class ORRemoteViewer {
     }
   }
 
-  Future<void> stop() =>
-      ORRemote._channel.invokeMethod<void>('viewerStop', {'id': id});
+  /// Closes the session. With [keepPicture] the last frame stays in its
+  /// texture until a plain [stop]. Only Android and iOS support it, other
+  /// platforms close the picture too.
+  Future<void> stop({bool keepPicture = false}) =>
+      ORRemote._channel.invokeMethod<void>('viewerStop', {
+        'id': id,
+        if (keepPicture) 'keepPicture': true,
+      });
 }
 
 /// A desktop agent serves successive requests until `ended`.
@@ -717,12 +742,14 @@ class ORRemoteHost {
     String? requestId,
     bool? privacy,
     bool? lockOnEnd,
+    String? videoEncoder,
   }) async =>
       await ORRemote._channel.invokeMethod<String>('hostAnswer', {
         'id': id,
         'requestId': ?requestId,
         'privacy': ?privacy,
         'lockOnEnd': ?lockOnEnd,
+        'videoEncoder': ?videoEncoder,
         'mode': mode,
       }) ??
       'deny';

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -273,14 +274,38 @@ func TestEmailRegistrationFlowHTTP(t *testing.T) {
 		t.Fatalf("unexpected session: %+v", session)
 	}
 
-	// Re-registering or requesting a code for an existing email returns 409.
+	// An existing address answers exactly like a new one. Its owner is told by
+	// mail, and no code exists that could complete the sign-up.
 	accountRequest(t, mux.URL, "POST", "/api/accounts/register", "", Credentials{
 		User: "alice@example.com", Password: "secret-password", Code: emailCode,
-	}, 409, nil)
-	cid, ccode = issueCaptcha()
-	accountRequest(t, mux.URL, "POST", "/api/accounts/register/code", "", map[string]string{
-		"email": "alice@example.com", "captchaId": cid, "captchaCode": ccode,
-	}, 409, nil)
+	}, 400, nil)
+	answers := map[string]map[string]any{}
+	for _, email := range []string{"alice@example.com", "new@example.com"} {
+		b.emailCodes = newEmailCodeStore()
+		for _, want := range []int{200, 429} {
+			cid, ccode = issueCaptcha()
+			var answer map[string]any
+			accountRequest(t, mux.URL, "POST", "/api/accounts/register/code", "", map[string]string{
+				"email": email, "captchaId": cid, "captchaCode": ccode,
+			}, want, &answer)
+			if want == 200 {
+				delete(answer, "expires")
+				answers[email] = answer
+			}
+		}
+		accountRequest(t, mux.URL, "POST", "/api/accounts/register", "", Credentials{
+			User: email, Password: "secret-password", Code: "000000",
+		}, 400, nil)
+	}
+	if !reflect.DeepEqual(answers["alice@example.com"], answers["new@example.com"]) {
+		t.Fatalf("answers differ: %v", answers)
+	}
+	mu.Lock()
+	notice, code := sent["alice@example.com"], sent["new@example.com"]
+	mu.Unlock()
+	if notice != "" || code == "" {
+		t.Fatalf("existing address got code %q; new one got %q", notice, code)
+	}
 
 	// Login works with email + password, and rejects unexpected code field.
 	accountRequest(t, mux.URL, "POST", "/api/accounts/login", "", Credentials{

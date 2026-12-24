@@ -421,11 +421,15 @@ int64_t ViewerSession::texture_id() const { return texture_->id(); }
 
 bool ViewerSession::Start(const std::string& server, const EncodableMap& connect) {
   auto* surfaces = texture_->surfaces();
-  auto codecs = CodecsArgument(VideoDecoder::CanDecodeHevc(surfaces), VideoDecoder::CanDecodeAv1(surfaces));
-  if (VideoDecoder::CanDecodeHevcColor(surfaces, 1)) codecs += L",h265-444";
+  const bool hevc = VideoDecoder::CanDecodeHevc(surfaces);
+  const bool software = VideoDecoder::software();
+  auto codecs = CodecsArgument(hevc, !software && VideoDecoder::CanDecodeAv1(surfaces));
+  if (!software && VideoDecoder::CanDecodeHevcColor(surfaces, 1)) codecs += L",h265-444";
   OpenPictureOutput();
-  if (output_ && output_->has_window() && PictureSurface::HasHDROutput() &&
+  if (!software && output_ && output_->has_window() && PictureSurface::HasHDROutput() &&
       VideoDecoder::CanDecodeHevcColor(surfaces, 2)) codecs += L",h265-hdr";
+  if (software) codecs += hevc ? L" -soft-codecs h264,h265" : L" -soft-codecs h264";
+  else if (hevc && !VideoDecoder::HardwareHevc(surfaces)) codecs += L" -soft-codecs h265";
   if (!Spawn(L"viewer -server \"" + Wide(server) + L"\" -codecs " + codecs, &process_)) {
     if (surface_) surface_->Close();
     VideoTexture::Dispose(texture_);
@@ -983,6 +987,31 @@ void ViewerSession::ReadLoop(std::weak_ptr<ViewerSession> weak, std::shared_ptr<
         if (auto self = weak.lock()) self->Emit({{V("kind"), V("decoder")}, {V("decoder"), EncodableValue(name)}});
       });
     };
+    // Video that arrives without giving a picture, reported once until one
+    // decodes again. Short losses recover on a keyframe.
+    std::optional<std::chrono::steady_clock::time_point> failing_since;
+    auto last_video = std::chrono::steady_clock::now();
+    int failing_frames = 0;
+    bool failure_reported = false;
+    const auto watch_decoder = [&](bool working, bool broken, std::chrono::steady_clock::time_point now) {
+      const auto previous = last_video;
+      last_video = now;
+      if (working) {
+        failing_since.reset();
+        failure_reported = false;
+        return;
+      }
+      if (!failing_since || now - previous > std::chrono::seconds(1)) {
+        failing_since = now;
+        failing_frames = 0;
+      }
+      ++failing_frames;
+      if (failure_reported || (!broken && (failing_frames < 10 || now - *failing_since < std::chrono::seconds(3)))) return;
+      failure_reported = true;
+      OnMain([weak] {
+        if (auto self = weak.lock()) self->Emit({{V("kind"), V("decode-failed")}});
+      });
+    };
     std::vector<uint8_t> body;
     std::unique_ptr<VideoDecoder> color_decoder;
     std::string color_codec;
@@ -1021,6 +1050,7 @@ void ViewerSession::ReadLoop(std::weak_ptr<ViewerSession> weak, std::shared_ptr<
                             decoder.Decode(video, video_size, av1, receive_start));
         const auto finished = std::chrono::steady_clock::now();
         if (decoding && decoded && !color_decoder) report_decoder();
+        if (!color_decoder) watch_decoder(decoder.TakeDecoded(), !decoded, finished);
         decode_total += std::chrono::duration<double, std::milli>(finished - started).count();
         ++decode_count;
         if (finished - stats_at >= std::chrono::seconds(1)) {

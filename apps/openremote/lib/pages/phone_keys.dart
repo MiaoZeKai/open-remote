@@ -213,7 +213,7 @@ extension _VirtualKeys on _PhoneSessionPageState {
           height: h,
           semanticLabel: s.scrollWheel,
           enabled: live,
-          onScroll: (dy) => _sendWheel(0, (dy * 3.2).round()),
+          onScroll: (dy) => _sendWheel(0, (dy * 6.4 * control.speed).round()),
         );
       case VKType.dpad:
         return ORPadStick(

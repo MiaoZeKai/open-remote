@@ -40,6 +40,7 @@ VoidCallback? showSessionHint(
   String? tip,
   String? actionLabel,
   VoidCallback? onAction,
+  Duration? hold,
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return null;
@@ -59,6 +60,7 @@ VoidCallback? showSessionHint(
               onAction();
             },
       onDone: remove,
+      customHold: hold,
     ),
   );
   _current = entry;
@@ -82,6 +84,7 @@ class _SessionHint extends StatefulWidget {
     required this.actionLabel,
     required this.onAction,
     required this.onDone,
+    required this.customHold,
   });
 
   final String text;
@@ -90,11 +93,14 @@ class _SessionHint extends StatefulWidget {
   final String? actionLabel;
   final VoidCallback? onAction;
   final VoidCallback onDone;
+  final Duration? customHold;
 
   /// Long error messages need longer to read. An action needs time to reach.
-  Duration get hold => onAction != null
-      ? const Duration(seconds: 6)
-      : Duration(milliseconds: math.min(5000, 1800 + 40 * (text.length + (tip?.length ?? 0))));
+  Duration get hold =>
+      customHold ??
+      (onAction != null
+          ? const Duration(seconds: 6)
+          : Duration(milliseconds: math.min(5000, 1800 + 40 * (text.length + (tip?.length ?? 0)))));
 
   @override
   State<_SessionHint> createState() => _SessionHintState();

@@ -28,6 +28,7 @@ import UniformTypeIdentifiers
 
   private var idleTimerBeforeSecondDisplay: Bool?
   private var sessionChannel: FlutterMethodChannel?
+  private var gamepads: Gamepads?
   private var pointerCaptureDesired = false
   private var peripheralObservers: [NSObjectProtocol] = []
   private weak var attachedMouse: AnyObject?
@@ -36,6 +37,7 @@ import UniformTypeIdentifiers
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let channel = FlutterMethodChannel(name: "openremote/session_window", binaryMessenger: engineBridge.applicationRegistrar.messenger())
     sessionChannel = channel
+    gamepads = Gamepads(messenger: engineBridge.applicationRegistrar.messenger())
     installPeripheralObservers()
     channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {

@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:openremote_client/openremote_client.dart';
 import 'package:openremote_native/openremote_native.dart';
 
+import 'pages/video_settings.dart' show VideoChoice;
 import 'strings.dart';
 
 const _displayMode = 'second-display';
@@ -253,6 +254,7 @@ class SecondDisplay extends ChangeNotifier {
         mode: _displayMode,
         displayId: request.id,
         profile: request.profile,
+        softwareDecode: await VideoChoice.softwareDecode(),
       );
       if (_disposed ||
           attempt != _receiverAttempt ||

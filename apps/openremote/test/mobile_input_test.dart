@@ -359,7 +359,7 @@ void main() {
       (tester) async {
         await openPeripherals(tester);
 
-        expect(find.text('None connected'), findsNWidgets(2));
+        expect(find.text('None connected'), findsNWidgets(3)); // keyboard, mouse, controller
         expect(find.text('Microphone'), findsOneWidget);
         expect(find.text('Add to toolbar'), findsOneWidget);
 

@@ -20,6 +20,7 @@ class WindowsHdrViewport extends StatefulWidget {
     this.onVisibility,
     required this.visible,
     required this.exclusions,
+    this.clip,
     required this.child,
   }) : assert((viewer == null) != (onVisibility == null));
 
@@ -27,6 +28,9 @@ class WindowsHdrViewport extends StatefulWidget {
   final ValueChanged<bool>? onVisibility;
   final bool visible;
   final List<GlobalKey> exclusions;
+
+  /// Keeps a picture larger than this area from covering what is around it.
+  final GlobalKey? clip;
   final Widget child;
 
   @override
@@ -54,7 +58,9 @@ class _WindowsHdrViewportState extends State<WindowsHdrViewport> {
     }
   }
 
-  Rect? _pixels(RenderObject? render, double scale) {
+  /// [whole] keeps the size in pixels: a stray extra one would rescale, and
+  /// so blur, a picture shown pixel for pixel.
+  Rect? _pixels(RenderObject? render, double scale, {bool whole = false}) {
     if (render is! RenderBox ||
         !render.attached ||
         !render.hasSize ||
@@ -62,6 +68,14 @@ class _WindowsHdrViewportState extends State<WindowsHdrViewport> {
       return null;
     }
     final area = render.localToGlobal(Offset.zero) & render.size;
+    if (whole && area.isFinite) {
+      return Rect.fromLTWH(
+        (area.left * scale).roundToDouble(),
+        (area.top * scale).roundToDouble(),
+        (area.width * scale).roundToDouble(),
+        (area.height * scale).roundToDouble(),
+      );
+    }
     return area.isFinite
         ? Rect.fromLTRB(
             (area.left * scale).floorToDouble(),
@@ -122,9 +136,16 @@ class _WindowsHdrViewportState extends State<WindowsHdrViewport> {
     if (!mounted) return;
     final scale = View.of(context).devicePixelRatio;
     final bounds = widget.visible && _routeVisible
-        ? _pixels(context.findRenderObject(), scale)
+        ? _pixels(context.findRenderObject(), scale, whole: widget.clip != null)
         : null;
+    final clip = _pixels(widget.clip?.currentContext?.findRenderObject(), scale);
     final exclusions = [
+      if (bounds != null && clip != null) ...[
+        if (bounds.top < clip.top) Rect.fromLTRB(bounds.left, bounds.top, bounds.right, clip.top),
+        if (bounds.bottom > clip.bottom) Rect.fromLTRB(bounds.left, clip.bottom, bounds.right, bounds.bottom),
+        if (bounds.left < clip.left) Rect.fromLTRB(bounds.left, bounds.top, clip.left, bounds.bottom),
+        if (bounds.right > clip.right) Rect.fromLTRB(clip.right, bounds.top, bounds.right, bounds.bottom),
+      ],
       if (bounds != null)
         for (final render in [
           for (final key in widget.exclusions)

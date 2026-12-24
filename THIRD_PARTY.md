@@ -14,6 +14,8 @@ local notices under About → Licenses and credits. The command
 | [AirHand](https://github.com/sqlpxc/airhand), sqlpxc (2026) | macOS AWDL helper adapted in apps/openremote/macos/Runner/awdl_helper.c | [MIT](apps/openremote/assets/legal/AirHand.txt) |
 | openuur, Jel1ySpot (2026) | Linux X11 capture, input, cursor, clipboard and session discovery patterns | [MIT](apps/openremote/assets/legal/openuur.txt) · [Linux notices](deploy/linux/THIRD_PARTY_LICENSES.txt) |
 | [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), Virtual Display (2024) | MttVDD 25.7.23, unmodified Windows driver, catalog and INF. [Provenance](packages/openremote_native/windows/vdd/README.md) | [MIT](packages/openremote_native/windows/vdd/LICENSE.txt) |
+| [ViGEmBus](https://github.com/nefarius/ViGEmBus), Nefarius Software Solutions e.U. (2016-2020) | 1.22.0, unmodified signed Windows installer for the virtual controller. [Provenance](packages/openremote_native/windows/vigem/README.md) | [BSD-3-Clause](packages/openremote_native/windows/vigem/LICENSE-ViGEmBus.txt) |
+| [ViGEmClient](https://github.com/nefarius/ViGEmClient), Nefarius Software Solutions e.U. and contributors | Unmodified driver interface headers in packages/openremote_native/windows/vigem | [MIT](packages/openremote_native/windows/vigem/LICENSE.txt) |
 | [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/icons/linux.svg) | Linux path in packages/openremote_ui/lib/src/components/linux_icon.dart | [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/). Marks may have separate owners. |
 
 ## Frameworks and libraries

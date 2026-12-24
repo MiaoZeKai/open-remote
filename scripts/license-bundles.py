@@ -57,6 +57,8 @@ def go_notices():
                 groups[read(path / extra)].append(f"{name} {extra}")
     groups[read("internal/agent/gcc/LICENSE")].append("Pion interceptor adaptations (internal/agent/gcc)")
     groups[read(windows / "vdd/LICENSE.txt")].append("Virtual Display Driver 25.7.23 (MttVDD)")
+    groups[read(windows / "vigem/LICENSE-ViGEmBus.txt")].append("ViGEmBus 1.22.0")
+    groups[read(windows / "vigem/LICENSE.txt")].append("ViGEmClient (interface headers)")
     # BSD-licensed Go code in Pion STUN and transport has per-file notices.
     groups[read(Path(env["GOROOT"]) / "LICENSE")].extend([
         "Pion STUN / transport, BSD portions",

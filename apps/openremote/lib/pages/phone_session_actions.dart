@@ -66,10 +66,10 @@ extension _SessionActions on _PhoneSessionPageState {
       _showError(S.of(context).sessionSecurityDisconnected);
       return;
     }
-    unawaited(_switchToControl());
+    _switchToControl();
   }
 
-  Future<void> _switchToControl() async {
+  void _switchToControl() {
     final remote = _remote;
     if (remote == null || _switchingToControl || _restartingViewer) return;
     _switchingToControl = true;
@@ -78,17 +78,9 @@ extension _SessionActions on _PhoneSessionPageState {
     _manualReconnect = false;
     _hostReconnectAttempt = remote.isAssist ? null : 0;
 
-    final current = _viewer;
-    final currentSize = _videoSize;
-    if (currentSize != null) _retainedSize = currentSize;
-    if (current != null && currentSize != null) {
-      await _captureBackground(current);
-    }
-    if (!mounted || !_switchingToControl) return;
-
     _remote = remote.withMode('control');
     _setState(() => _phase = RemotePhase.switching);
-    await _retryViewer(keepSwitching: true);
+    unawaited(_retryViewer(keepSwitching: true));
   }
 
   SessionSecurityOptions get _securityOptions => (
@@ -180,7 +172,7 @@ extension _SessionActions on _PhoneSessionPageState {
       waitingForHost = enabled;
     } on PlatformException catch (error) {
       if (mounted && viewer == _viewer) {
-        _showError(error.message ?? S.of(context).operationUnavailable);
+        _showError(S.of(context).reason(error.message) ?? S.of(context).operationUnavailable);
       }
     } on MissingPluginException {
       if (mounted && viewer == _viewer) {
@@ -326,7 +318,7 @@ extension _SessionActions on _PhoneSessionPageState {
       }
       if (mounted && ok != true) _showError(s.operationUnavailable);
     } on PlatformException catch (error) {
-      if (mounted) _showError(error.message ?? s.operationUnavailable);
+      if (mounted) _showError(s.reason(error.message) ?? s.operationUnavailable);
     } on MissingPluginException {
       if (mounted) _showError(s.operationUnavailable);
     }
@@ -351,7 +343,7 @@ extension _SessionActions on _PhoneSessionPageState {
         _showError(
           error.code == 'no_frame'
               ? s.noRemoteFrame
-              : error.message ?? s.operationUnavailable,
+              : s.reason(error.message) ?? s.operationUnavailable,
         );
       }
     } on MissingPluginException {

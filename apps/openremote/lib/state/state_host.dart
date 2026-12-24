@@ -44,12 +44,17 @@ extension AppStateHost on AppState {
     _filesHost?.send({'kind': 'approval', 'mode': granted ? 'files' : 'deny'});
   }
 
-  Future<String> _answerHost(ORRemoteHost host, String mode) => host.answer(
-    mode,
-    requestId: _hostRequestId,
-    privacy: _hostPrivacy,
-    lockOnEnd: _hostLockOnEnd,
-  );
+  Future<String> _answerHost(ORRemoteHost host, String mode) async {
+    final requestId = _hostRequestId;
+    final videoEncoder = mode == 'deny' ? null : await VideoChoice.encoder.load();
+    return host.answer(
+      mode,
+      requestId: requestId,
+      privacy: _hostPrivacy,
+      lockOnEnd: _hostLockOnEnd,
+      videoEncoder: videoEncoder == 'auto' ? null : videoEncoder,
+    );
+  }
 
   // Repeated desktop mode changes make the main engine retain Metal
   // resources across sessions. Session windows have separate engines.

@@ -10,6 +10,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -386,7 +388,7 @@ func TestCancelPausedReceiveDiscardsDraft(t *testing.T) {
 	engine := NewPeerEngine(true)
 	defer engine.Close()
 	dir := t.TempDir()
-	rx, _, err := engine.prepareReceiver(1, "cancel-paused", dir, "file.bin", 1, 0, "rename", false, nil)
+	rx, _, err := engine.prepareReceiver(1, "cancel-paused", dir, "file.bin", 1, 0, "rename", false, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,5 +402,265 @@ func TestCancelPausedReceiveDiscardsDraft(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("draft remained after cancel: %s: %v", path, err)
 		}
+	}
+}
+
+func TestDownloadPullMetadataOrdering(t *testing.T) {
+	payload := bytes.Repeat([]byte("download-order-check-"), 200)
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	setup := func(t *testing.T, expectedSize int64) (*PeerEngine, string, chan CtrlMessage) {
+		t.Helper()
+		engine := NewPeerEngine(false)
+		t.Cleanup(engine.Close)
+		dir := t.TempDir()
+		if _, _, err := engine.prepareReceiver(1, "pull-order", dir, "download.bin", expectedSize, 0, "rename", false, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		waitCh := make(chan CtrlMessage, 4)
+		engine.mu.Lock()
+		engine.txWaiters[1] = waitCh
+		engine.waiters["r-1"] = &ctrlWaiter{ch: make(chan CtrlMessage, 1)}
+		engine.mu.Unlock()
+		return engine, dir, waitCh
+	}
+
+	awaitDone := func(t *testing.T, waitCh chan CtrlMessage) CtrlMessage {
+		t.Helper()
+		select {
+		case msg := <-waitCh:
+			return msg
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for transfer completion")
+			return CtrlMessage{}
+		}
+	}
+
+	t.Run("finish_immediately_after_pull_resp_before_caller_resumes", func(t *testing.T) {
+		engine, dir, waitCh := setup(t, 0)
+		// On fs-ctrl-v2, tx_pull_resp and tx_finish can be read back-to-back before
+		// the DownloadFile goroutine wakes up from e.request.
+		engine.onCtrlMessage(CtrlMessage{
+			Kind:       "tx_pull_resp",
+			ReqID:      "r-1",
+			TransferID: 1,
+			Size:       int64(len(payload)),
+			ModTime:    1700000000,
+			Offset:     0,
+		})
+		engine.onCtrlMessage(CtrlMessage{
+			Kind:       "tx_finish",
+			TransferID: 1,
+			SHA256:     wantSHA,
+		})
+		engine.onDataFrame(1, 0, payload)
+
+		msg := awaitDone(t, waitCh)
+		if msg.Kind != "tx_done" {
+			t.Fatalf("got %+v, want tx_done", msg)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "download.bin"))
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("downloaded file mismatch: len=%d err=%v", len(got), err)
+		}
+	})
+
+	t.Run("data_before_pull_resp_when_expected_size_smaller", func(t *testing.T) {
+		engine, dir, waitCh := setup(t, 0)
+		// fs-data-v2 is a separate SCTP stream and may deliver frames before tx_pull_resp.
+		engine.onDataFrame(1, 0, payload)
+		engine.onCtrlMessage(CtrlMessage{
+			Kind:       "tx_pull_resp",
+			ReqID:      "r-1",
+			TransferID: 1,
+			Size:       int64(len(payload)),
+			ModTime:    1700000000,
+			Offset:     0,
+		})
+		engine.onCtrlMessage(CtrlMessage{
+			Kind:       "tx_finish",
+			TransferID: 1,
+			SHA256:     wantSHA,
+		})
+
+		msg := awaitDone(t, waitCh)
+		if msg.Kind != "tx_done" {
+			t.Fatalf("got %+v, want tx_done", msg)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "download.bin"))
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("downloaded file mismatch: len=%d err=%v", len(got), err)
+		}
+	})
+
+	t.Run("shrunk_file_completes_without_waiting_for_caller", func(t *testing.T) {
+		engine, dir, waitCh := setup(t, int64(len(payload)*2))
+		engine.onDataFrame(1, 0, payload)
+		engine.onCtrlMessage(CtrlMessage{
+			Kind:       "tx_pull_resp",
+			ReqID:      "r-1",
+			TransferID: 1,
+			Size:       int64(len(payload)),
+			ModTime:    1700000000,
+			Offset:     0,
+		})
+		engine.onCtrlMessage(CtrlMessage{
+			Kind:       "tx_finish",
+			TransferID: 1,
+			SHA256:     wantSHA,
+		})
+
+		msg := awaitDone(t, waitCh)
+		if msg.Kind != "tx_done" {
+			t.Fatalf("got %+v, want tx_done", msg)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "download.bin"))
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("downloaded file mismatch: len=%d err=%v", len(got), err)
+		}
+	})
+
+	t.Run("offset_error_notifies_local_waiter", func(t *testing.T) {
+		engine, _, waitCh := setup(t, int64(len(payload)))
+		engine.onDataFrame(1, 64, payload)
+		msg := awaitDone(t, waitCh)
+		if msg.Kind != "tx_error" {
+			t.Fatalf("got %+v, want tx_error", msg)
+		}
+	})
+
+	t.Run("invalid_pull_resp_size_rejects_and_cleans_draft", func(t *testing.T) {
+		engine, dir, waitCh := setup(t, 0)
+		engine.onDataFrame(1, 0, payload)
+		engine.onCtrlMessage(CtrlMessage{
+			Kind:       "tx_pull_resp",
+			ReqID:      "r-1",
+			TransferID: 1,
+			Size:       int64(len(payload) - 1),
+			ModTime:    1700000000,
+			Offset:     0,
+		})
+		msg := awaitDone(t, waitCh)
+		if msg.Kind != "tx_error" {
+			t.Fatalf("got %+v, want tx_error", msg)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+			t.Fatalf("invalid pull_resp left draft files: %+v err=%v", entries, err)
+		}
+	})
+}
+
+func TestDownloadDataBeforePullRespWebRTC(t *testing.T) {
+	makePeer := func() *webrtc.PeerConnection {
+		se := webrtc.SettingEngine{}
+		se.SetIncludeLoopbackCandidate(true)
+		se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+		se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+		se.SetIPFilter(func(ip net.IP) bool { return ip.To4() != nil && ip.IsLoopback() })
+		se.SetSCTPMaxMessageSize(SCTPMaxMessage)
+		pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(webrtc.Configuration{})
+		if err != nil {
+			t.Fatalf("NewPeerConnection: %v", err)
+		}
+		t.Cleanup(func() { _ = pc.Close() })
+		return pc
+	}
+
+	hostPC := makePeer()
+	clientPC := makePeer()
+	clientEngine := NewPeerEngine(false)
+	t.Cleanup(clientEngine.Close)
+
+	hostCtrl, err := hostPC.CreateDataChannel(CtrlChannelLabel, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostData, err := hostPC.CreateDataChannel(DataChannelLabel, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPC.OnDataChannel(func(dc *webrtc.DataChannel) {
+		clientEngine.HandleDataChannel(dc)
+	})
+
+	payload := bytes.Repeat([]byte("cross-stream-order-"), 4096)
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	hostCtrl.OnMessage(func(msg webrtc.DataChannelMessage) {
+		if !msg.IsString {
+			return
+		}
+		var m CtrlMessage
+		if json.Unmarshal(msg.Data, &m) != nil || m.Kind != "tx_pull" {
+			return
+		}
+		go func() {
+			// Deliver the binary payload on fs-data-v2 BEFORE tx_pull_resp on fs-ctrl-v2.
+			var frameBuf []byte
+			for off := 0; off < len(payload); off += ChunkSizeV2 {
+				end := min(off+ChunkSizeV2, len(payload))
+				frameBuf = EncodeDataFrame(frameBuf, m.TransferID, uint64(off), payload[off:end])
+				_ = hostData.Send(frameBuf)
+			}
+			time.Sleep(40 * time.Millisecond)
+			resp, _ := json.Marshal(CtrlMessage{
+				Kind:       "tx_pull_resp",
+				ReqID:      m.ReqID,
+				TransferID: m.TransferID,
+				Size:       int64(len(payload)),
+				ModTime:    1700000000,
+				Offset:     0,
+			})
+			_ = hostCtrl.SendText(string(resp))
+			fin, _ := json.Marshal(CtrlMessage{
+				Kind:       "tx_finish",
+				TransferID: m.TransferID,
+				SHA256:     wantSHA,
+			})
+			_ = hostCtrl.SendText(string(fin))
+		}()
+	})
+
+	offer, err := hostPC.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatherHost := webrtc.GatheringCompletePromise(hostPC)
+	if err := hostPC.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	<-gatherHost
+	if err := clientPC.SetRemoteDescription(*hostPC.LocalDescription()); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := clientPC.CreateAnswer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatherClient := webrtc.GatheringCompletePromise(clientPC)
+	if err := clientPC.SetLocalDescription(answer); err != nil {
+		t.Fatal(err)
+	}
+	<-gatherClient
+	if err := hostPC.SetRemoteDescription(*clientPC.LocalDescription()); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := clientEngine.WaitReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	destDir := t.TempDir()
+	res, err := clientEngine.DownloadFile(ctx, "k-cross", "/remote/download.bin", destDir, "download.bin", 0, 0, "rename", false, func() bool { return false }, nil, nil)
+	if err != nil {
+		t.Fatalf("DownloadFile failed: %v", err)
+	}
+	got, err := os.ReadFile(res.SavedPath)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("downloaded payload mismatch: len=%d err=%v", len(got), err)
 	}
 }

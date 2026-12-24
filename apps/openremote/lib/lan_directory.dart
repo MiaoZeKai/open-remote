@@ -27,6 +27,10 @@ class LanPeer {
   LanPeer(this.id, this.name, this.platform, this.pin);
   final String id, name, platform, pin;
   String? address, alias, token;
+  // Recent addresses, newest first. A paired device may be reachable on the
+  // local network at home and through Tailscale or a similar network elsewhere.
+  List<String> known = const [];
+  void remember(String value) => known = {value, ...known}.take(4).toList();
   bool trusted = false;
   // Only authenticated probes supply occupancy. Never persist a busy flag.
   String usage = '';
@@ -56,12 +60,42 @@ class LanPeer {
     ...identity,
     'alias': ?alias,
     'address': ?address,
+    if (known.isNotEmpty) 'addresses': known,
     'details': ?details?.toJson(),
     'wake': ?wake,
     'apps': [
       for (final app in apps) {'appId': app.appId, 'name': app.name},
     ],
   };
+
+  /// What stays after unpairing: enough to ask again, and no access.
+  LanJson get remembered => {...identity, 'alias': ?alias, 'addresses': known};
+
+  /// Restores a peer from [saved] or [remembered].
+  static LanPeer? restore(String raw) {
+    final LanPeer? p;
+    try {
+      final data = jsonDecode(raw) as LanJson;
+      p = parse(data);
+      if (p == null) return null;
+      p.alias = data['alias'] as String?;
+      p.address = data['address'] as String?;
+      p.known = (data['addresses'] as List? ?? [?p.address])
+          .whereType<String>()
+          .take(4)
+          .toList();
+      p.details = DeviceDetails.fromJson(data['details']);
+      p.wake = data['wake'] as LanJson?;
+      p.apps = (data['apps'] as List? ?? const [])
+          .map(QuickLaunchApp.fromNative)
+          .nonNulls
+          .toList();
+    } catch (_) {
+      return null;
+    }
+    return p;
+  }
+
   static LanPeer? parse(dynamic json) {
     if (json case {
       'id': final String id,
@@ -108,6 +142,42 @@ class LanPeer {
   }
 }
 
+/// Physical adapters first, then overlay networks, then virtual adapters. An
+/// address bound to the loopback adapter never answers another device.
+List<String> lanAddressOrder(List<(String, String)> adapters) {
+  final physical = RegExp(
+    r'^(en|eth|wl|ethernet|以太网|wi-?fi|wlan|本地连接|无线)',
+    caseSensitive: false,
+  );
+  int rank((String, String) a) => a.$2.startsWith('100.')
+      ? 1
+      : physical.hasMatch(a.$1)
+      ? 0
+      : 2;
+  final usable = [
+    for (final a in adapters)
+      if (isQrPairingAddress(a.$2) && !RegExp(r'^lo\d*$').hasMatch(a.$1)) a,
+  ];
+  return [
+    for (var r = 0; r < 3; r++)
+      for (final a in usable)
+        if (rank(a) == r) a.$2,
+  ];
+}
+
+/// Addresses this device itself holds on the internet. A proxy or VPN tunnel
+/// may carry a made-up one, so its adapter does not count.
+List<String> lanPublicAddresses(List<(String, String)> adapters) {
+  final tunnel = RegExp(
+    r'^(lo\d*$|utun|tun|tap|wintun|meta|mihomo|clash|sing)',
+    caseSensitive: false,
+  );
+  return {
+    for (final a in adapters)
+      if (isPublicPairingAddress(a.$2) && !tunnel.hasMatch(a.$1)) a.$2,
+  }.take(2).toList();
+}
+
 /// Pairings belong to this installation. No server URL, credential or account
 /// state is written into the directory or included in discovery records.
 class LanDirectory with WidgetsBindingObserver {
@@ -117,19 +187,66 @@ class LanDirectory with WidgetsBindingObserver {
   late final LanIdentity _identity;
   bool identityUnavailable = false;
   static const _store = 'lan.pairs.v1', _share = 'lan.visible.v1';
+  static const _recentStore = 'lan.recent.v1', _publicStore = 'lan.public.v1';
+  static const maxRecent = 5;
   final paired = <String, LanPeer>{}, seen = <String, LanPeer>{};
+
+  /// Unpaired computers, newest first. Discovery cannot find one through
+  /// Tailscale or a similar network, so its addresses are kept to pair again.
+  final recent = <LanPeer>[];
+  // Drops a probe reply that was on its way when the user unpaired.
+  final _forgotten = <String, DateTime>{};
+  // The computer the entered addresses should lead to. Null accepts any.
+  LanPeer? _expected;
   final _manual = <String>{};
-  String? _requestedAddress;
+  List<String> _requested = const [];
+  Set<String> _unanswered = const {};
+  String? _requestReason;
+
+  /// The addresses the user entered or scanned, until the host answers.
+  List<String> get connecting => _requested;
+
+  /// The last address that failed stays on the page. A toast is easy to miss.
+  ({List<String> addresses, String? reason})? addressFailure;
   Timer? _addressTimeout;
   final _addresses = <String>{};
   List<String> get addresses => _addresses.toList();
+  final _public = <String>[];
+
+  /// This computer's own internet addresses, whether or not they are in use.
+  List<String> get publicAddresses => _public;
+
+  /// Whether this computer answers public addresses. Off unless the user asks:
+  /// anyone on the internet may then reach the pairing port.
+  bool allowPublic = false;
+  String? _ticket, _hostPin;
+  bool _codeOpen = false;
+  Timer? _ticketRenewal;
+  // The code this device scanned, kept for a retry.
+  LanInvite? _invite;
+
+  /// What the pairing code of this computer carries right now.
+  LanInvite get invite {
+    if (!allowPublic || _public.isEmpty || _ticket == null) {
+      return LanInvite(addresses);
+    }
+    return LanInvite(
+      [
+        ...addresses.take(maxQrPairingAddresses - _public.length),
+        ..._public,
+      ],
+      ticket: _ticket,
+      pin: _hostPin,
+    );
+  }
+
   String origin = '', hostToken = '';
   bool visible = false, failed = false, discoverFailed = false;
   String? pairing;
   String? question;
   Future<bool> Function(LanPeer, String, bool)? confirm;
   VoidCallback? dismiss;
-  VoidCallback? pairingFailed;
+  void Function([String? reason])? pairingFailed;
   void Function(String, String)? prepare;
   VoidCallback? disconnected;
   void Function(String ref)? handoffEnded;
@@ -180,23 +297,14 @@ class LanDirectory with WidgetsBindingObserver {
     _device = d;
     _identity = LanIdentity(prefs, d.id, macOS: Platform.isMacOS);
     visible = ORRemote.supported && (prefs.getBool(_share) ?? true);
+    allowPublic = ORRemote.supported && (prefs.getBool(_publicStore) ?? false);
     for (final raw in prefs.getStringList(_store) ?? const <String>[]) {
-      try {
-        final data = jsonDecode(raw) as LanJson;
-        final p = LanPeer.parse(data);
-        if (p == null || p.id == d.id) continue;
-        p.alias = data['alias'] as String?;
-        p.address = data['address'] as String?;
-        p.details = DeviceDetails.fromJson(data['details']);
-        p.wake = data['wake'] as LanJson?;
-        p.apps = (data['apps'] as List? ?? const [])
-            .map(QuickLaunchApp.fromNative)
-            .nonNulls
-            .toList();
-        paired[p.id] = p;
-      } catch (_) {
-        continue;
-      }
+      final p = LanPeer.restore(raw);
+      if (p != null && p.id != d.id) paired[p.id] = p;
+    }
+    for (final raw in prefs.getStringList(_recentStore) ?? const <String>[]) {
+      final p = LanPeer.restore(raw);
+      if (p != null && p.id != d.id && !paired.containsKey(p.id)) recent.add(p);
     }
     WidgetsBinding.instance.addObserver(this);
     _path = watchNetworkPath().listen((_) {
@@ -245,6 +353,7 @@ class LanDirectory with WidgetsBindingObserver {
         origin = '';
         hostToken = '';
         port = 0;
+        _ticket = null;
         for (final p in paired.values) {
           p.token = null;
           p.lastSeen = null;
@@ -274,6 +383,7 @@ class LanDirectory with WidgetsBindingObserver {
         'seed': seed,
         'host': ORRemote.supported,
         'visible': visible,
+        'public': allowPublic,
         'peers': [for (final p in paired.values) p.identity],
       });
     } on LanIdentityUnavailable {
@@ -303,6 +413,7 @@ class LanDirectory with WidgetsBindingObserver {
     if (_closed) return;
     failed = true;
     pairing = null;
+    _endRequest();
     changed();
     _retry?.cancel();
     _retry = Timer(const Duration(seconds: 30), _launch);
@@ -436,6 +547,7 @@ class LanDirectory with WidgetsBindingObserver {
         hostToken = e['token'] as String;
         port = e['port'] as int;
         reportUsage(_usage);
+        if (_codeOpen) showCode(true);
         for (final p in paired.values) {
           p.token = (e['bindings'] as Map)[p.id] as String?;
           _authorizePair(p);
@@ -448,6 +560,16 @@ class LanDirectory with WidgetsBindingObserver {
         if (p == null || p.id == _device.id || !p.desktop) return;
         final device = paired[p.id] ?? p;
         if (device.pin != p.pin || device.platform != p.platform) return;
+        final probed = e['probed'] as String? ?? e['address'] as String;
+        final requested = _requested.contains(probed);
+        final forgotten = _forgotten[p.id];
+        if (forgotten != null && !requested) {
+          if (DateTime.now().difference(forgotten) <
+              const Duration(seconds: 5)) {
+            return;
+          }
+          _forgotten.remove(p.id);
+        }
         final usage = e['trusted'] == true && e['usage'] is String
             ? e['usage'] as String
             : '';
@@ -458,6 +580,8 @@ class LanDirectory with WidgetsBindingObserver {
             device.trusted != (e['trusted'] == true);
         device.usage = usage;
         device.lastSeen = DateTime.now();
+        final added = !device.known.contains(probed);
+        if (added) device.remember(probed);
         device.address = e['address'] as String;
         device.trusted = e['trusted'] == true;
         seen[p.id] = device;
@@ -468,12 +592,21 @@ class LanDirectory with WidgetsBindingObserver {
                     const Duration(minutes: 5))) {
           unawaited(_profile(device));
         }
-        if (_requestedAddress == device.address) {
-          _requestedAddress = null;
-          _addressTimeout?.cancel();
-          if (!device.trusted) pair(device);
+        if (addressFailure?.reason != 'closed' &&
+            addressFailure?.addresses.contains(probed) == true) {
+          addressFailure = null;
         }
-        if (!updated) return;
+        if (requested) {
+          final expected = _expected;
+          if (expected != null && expected.pin != device.pin) {
+            // Another computer uses the remembered address now.
+            _addressFailed(probed, 'changed');
+          } else {
+            _endRequest();
+            if (!device.trusted) pair(device);
+          }
+        }
+        if (!updated && !added) return;
         if (paired.containsKey(p.id) && device.trusted) unawaited(_save());
       case 'confirm':
         final d = LanPeer.parse(e['device']);
@@ -493,18 +626,36 @@ class LanDirectory with WidgetsBindingObserver {
         d.trusted = true;
         if (old != null && old.pin == d.pin) {
           d.address = old.address;
+          d.known = old.known;
           d.lastSeen = old.lastSeen;
           seen[d.id] = d;
         }
         paired[d.id] = d;
+        _forgotten.remove(d.id);
+        removeRecent(d.id);
         unawaited(_profile(d));
         pairing = null;
+        addressFailure = null;
+        _dropInvite();
         _authorizePair(d);
         unawaited(_save());
         _probe();
       case 'failed':
         pairing = null;
-        pairingFailed?.call();
+        _dropInvite();
+        final reason = e['reason'] as String?;
+        final address = seen[id]?.address;
+        if (reason == 'closed' && address != null) {
+          addressFailure = (addresses: [address], reason: reason);
+        }
+        pairingFailed?.call(reason);
+      case 'unreachable':
+        if (!_addressFailed(e['address'] as String?, e['reason'] as String?)) {
+          return;
+        }
+      case 'ticket':
+        _ticket = e['ticket'] as String?;
+        _hostPin = e['pin'] as String?;
       case 'prepare':
         if (id != null && paired.containsKey(id)) {
           prepare?.call(e['role'] as String, id);
@@ -541,19 +692,63 @@ class LanDirectory with WidgetsBindingObserver {
   void pair(LanPeer p) {
     if (_closed || !ready || pairing != null || p.address == null) return;
     pairing = p.id;
-    _bridge?.send({'kind': 'pair', 'address': p.address, 'device': p.identity});
+    _bridge?.send({
+      'kind': 'pair',
+      'address': p.address,
+      'device': p.identity,
+      if (_invite?.pin == p.pin) 'ticket': ?_invite?.ticket,
+      'routed': _manual.contains(p.address),
+    });
     changed();
   }
 
   void forget(String id) {
     _bridge?.send({'kind': 'forget', 'id': id});
     final p = paired.remove(id);
+    // Discovery lists it again if it really is nearby.
+    seen.remove(id);
     if (p != null) {
       p.token = null;
       p.trusted = false;
+      p.lastSeen = null;
+      _manual.removeAll(p.known);
+      _forgotten[id] = DateTime.now();
+      if (p.desktop && p.known.isNotEmpty) {
+        recent
+          ..removeWhere((r) => r.id == id)
+          ..insert(0, p);
+        if (recent.length > maxRecent) recent.removeLast();
+        _saveRecent();
+      }
     }
     unawaited(_save());
     changed();
+  }
+
+  void _saveRecent() => _prefs.setStringList(_recentStore, [
+    for (final p in recent) jsonEncode(p.remembered),
+  ]).ignore();
+
+  void removeRecent(String id) {
+    final count = recent.length;
+    recent.removeWhere((p) => p.id == id);
+    if (recent.length == count) return;
+    _saveRecent();
+    changed();
+  }
+
+  /// Asks an unpaired computer again. Both sides still compare the numbers.
+  /// A public address needs a new code from the host.
+  bool pairAgain(LanPeer p) => addAddresses(p.known, expected: p);
+
+  bool retryAddress() {
+    final failure = addressFailure;
+    return failure != null &&
+        addAddresses(
+          failure.addresses,
+          expected: _expected,
+          invite: _invite,
+        );
   }
 
   void rename(String id, String name) {
@@ -577,6 +772,29 @@ class LanDirectory with WidgetsBindingObserver {
       failed = true;
       changed();
     }
+  }
+
+  /// Opening the pairing address lets a recently refused device ask again.
+  void showCode(bool value) {
+    _codeOpen = value;
+    _ticketRenewal?.cancel();
+    if (value) {
+      // The helper drops a ticket after five minutes.
+      _ticketRenewal = Timer(
+        const Duration(minutes: 4),
+        () => showCode(true),
+      );
+    }
+    _bridge?.send({'kind': 'show-code', 'allow': value});
+  }
+
+  void setAllowPublic(bool value) {
+    if (!ready) return;
+    allowPublic = value;
+    if (!value) _ticket = null;
+    _bridge?.send({'kind': 'public', 'allow': value});
+    _prefs.setBool(_publicStore, value).ignore();
+    changed();
   }
 
   void setVisible(bool value) {
@@ -614,15 +832,18 @@ class LanDirectory with WidgetsBindingObserver {
       try {
         final ips = await NetworkInterface.list(type: InternetAddressType.IPv4);
         if (!current()) return;
+        final adapters = [
+          for (final i in ips)
+            for (final a in i.addresses) (i.name, a.address),
+        ];
         _addresses
           ..clear()
-          ..addAll(
-            ips
-                .expand((i) => i.addresses)
-                .map((a) => a.address)
-                .where(isQrPairingAddress)
-                .map((ip) => '$ip:$port'),
-          );
+          ..addAll([for (final ip in lanAddressOrder(adapters)) '$ip:$port']);
+        _public
+          ..clear()
+          ..addAll([
+            for (final ip in lanPublicAddresses(adapters)) '$ip:$port',
+          ]);
         changed();
         if (visible || paired.isNotEmpty) {
           final reg = await nsd.register(
@@ -677,26 +898,103 @@ class LanDirectory with WidgetsBindingObserver {
     }
   }
 
+  /// Accepts a typed address or a pasted pairing link.
   bool addAddress(String raw) {
-    final parts = raw.trim().split(':');
-    if (parts.length != 2 ||
-        !isQrPairingAddress(parts.first) ||
-        parts.first.startsWith('100.')) {
-      return false;
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.scheme != 'openremote') return addAddresses([raw]);
+    final invite = LanInvite.parse(uri);
+    return invite != null && addInvite(invite);
+  }
+
+  bool addInvite(LanInvite invite) =>
+      addAddresses(invite.addresses, invite: invite);
+
+  static bool _isPublic(String address) =>
+      isPublicPairingAddress(address.split(':').first);
+
+  // Without its code an unpaired public address is of no use.
+  void _dropInvite() {
+    _invite = null;
+    _manual.removeWhere(_isPublic);
+  }
+
+  /// Try every address of one host at once. Only the network decides which of
+  /// a computer's adapters this device can reach. The first answer wins.
+  bool addAddresses(
+    List<String> raw, {
+    LanPeer? expected,
+    LanInvite? invite,
+  }) {
+    final valid = <String>{};
+    for (final text in raw.take(maxQrPairingAddresses)) {
+      final parts = text.trim().split(':');
+      if (parts.length != 2 ||
+          !isQrPairingAddress(parts.first) &&
+              !(invite?.open == true && isPublicPairingAddress(parts.first))) {
+        continue;
+      }
+      final value = int.tryParse(parts.last) ?? 0;
+      if (value <= 0 || value > 65535) continue;
+      final address = '${parts.first}:$value';
+      if (!_addresses.contains(address) && !_public.contains(address)) {
+        valid.add(address);
+      }
     }
-    final value = int.tryParse(parts.last) ?? 0;
-    if (value <= 0 || value > 65535) return false;
-    if (_addresses.contains('${parts.first}:$value')) return false;
-    if (_manual.length >= 16) _manual.remove(_manual.first);
-    _manual.add('${parts.first}:$value');
-    _requestedAddress = '${parts.first}:$value';
+    if (valid.isEmpty) return false;
+    _dropInvite();
+    _invite = invite?.open == true ? invite : null;
+    while (_manual.isNotEmpty && _manual.length + valid.length > 16) {
+      _manual.remove(_manual.first);
+    }
+    _manual.addAll(valid);
+    _expected = expected;
+    _requested = valid.toList();
+    _unanswered = {...valid};
+    _requestReason = null;
     _addressTimeout?.cancel();
-    _addressTimeout = Timer(const Duration(seconds: 9), () {
-      _requestedAddress = null;
-      if (!_closed) pairingFailed?.call();
+    // The helper reports a failure sooner. This covers a lost reply.
+    _addressTimeout = Timer(const Duration(seconds: 25), () {
+      if (_closed) return;
+      _failRequest(_requestReason ?? 'slow');
+      changed();
     });
+    addressFailure = null;
+    changed();
     _probe();
     return true;
+  }
+
+  void _endRequest() {
+    _requested = const [];
+    _unanswered = const {};
+    _addressTimeout?.cancel();
+  }
+
+  /// Reports whether every address failed, which ends the request.
+  bool _addressFailed(String? address, String? reason) {
+    if (!_unanswered.remove(address)) return false;
+    // Report the reason that got closest to the host.
+    const order = ['offline', 'refused', 'slow', 'changed', 'closed'];
+    if (order.indexOf(reason ?? '') >= order.indexOf(_requestReason ?? '')) {
+      _requestReason = reason;
+    }
+    if (_unanswered.isNotEmpty) return false;
+    _failRequest(_requestReason);
+    return true;
+  }
+
+  void _failRequest(String? reason) {
+    addressFailure = (addresses: _requested, reason: reason);
+    _manual.removeWhere(_isPublic);
+    _endRequest();
+    pairingFailed?.call(reason);
+  }
+
+  void cancelAddress() {
+    _manual.removeAll(_requested);
+    _dropInvite();
+    _endRequest();
+    changed();
   }
 
   void _probe() {
@@ -710,19 +1008,35 @@ class LanDirectory with WidgetsBindingObserver {
       p.lastSeen = null;
     }
     if (expired.isNotEmpty) changed();
-    final targets = {
+    // Only an address the user entered, or one of a paired device, may lead
+    // outside the local network. Discovery results never do.
+    final routed = {
       ..._manual,
       for (final p in paired.values)
-        if (p.address != null) p.address!,
+        if (p.online) p.address! else ...p.known,
+    }..removeAll(_addresses)..removeAll(_public);
+    final targets = {
+      ...routed,
       for (final svc in _search?.services ?? const <nsd.Service>[])
         if (svc.port != null)
           for (final a in svc.addresses ?? const <InternetAddress>[])
             if (isQrPairingAddress(a.address)) '${a.address}:${svc.port}',
     }..removeAll(_addresses);
     for (final address in targets.take(48)) {
-      _bridge?.send({'kind': 'probe', 'address': address});
+      _bridge?.send({
+        'kind': 'probe',
+        'address': address,
+        'routed': routed.contains(address),
+        if (_invite case final invite? when _requested.contains(address)) ...{
+          'ticket': invite.ticket,
+          'device': {'pin': invite.pin},
+        },
+      });
     }
   }
+
+  @visibleForTesting
+  void receive(LanJson event) => _receive(event);
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -740,6 +1054,7 @@ class LanDirectory with WidgetsBindingObserver {
   void dispose() {
     _closed = true;
     _addressTimeout?.cancel();
+    _ticketRenewal?.cancel();
     _cancelPending();
     _poll?.cancel();
     _retry?.cancel();

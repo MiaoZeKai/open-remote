@@ -59,6 +59,7 @@ int KeyframeCodec(const uint8_t* data, size_t size) {
 struct VideoDecoder::Impl {
   Foundation foundation;
   bool hevc = false;
+  bool software = false;  // Decode on the CPU although a GPU is there.
   int av1_width = 0, av1_height = 0;
   ComPtr<IMFTransform> decoder;
   MFT_OUTPUT_STREAM_INFO info{};
@@ -74,6 +75,7 @@ struct VideoDecoder::Impl {
   std::function<void(double)> receive_interval;
   int failures = 0;  // logged, at most a few
   bool broken = false;
+  bool decoded = false;  // since TakeDecoded()
   FrameFor frame_for;
   Ready ready;
   // GPU output (the other constructor).
@@ -97,7 +99,7 @@ struct VideoDecoder::Impl {
   bool Configure() {
     ComPtr<IMFAttributes> attributes;
     if (SUCCEEDED(decoder->GetAttributes(&attributes))) attributes->SetUINT32(CODECAPI_AVLowLatencyMode, TRUE);
-    if (surfaces && attributes && MFGetAttributeUINT32(attributes.Get(), MF_SA_D3D11_AWARE, FALSE)) {
+    if (surfaces && !software && attributes && MFGetAttributeUINT32(attributes.Get(), MF_SA_D3D11_AWARE, FALSE)) {
       UINT token = 0;
       if (FAILED(::MFCreateDXGIDeviceManager(&token, &manager)) ||
           FAILED(manager->ResetDevice(surfaces->device(), token)) ||
@@ -355,10 +357,20 @@ struct VideoDecoder::Impl {
         if (failures++ < 5) DecodeLog("ProcessOutput failed 0x%08lx", result);
         return true;
       }
-      if (item.pSample) Present(item.pSample);
+      if (item.pSample) {
+        decoded = true;
+        Present(item.pSample);
+      }
     }
   }
 };
+
+namespace {
+std::atomic<bool> g_software_decode{false};
+}  // namespace
+
+void VideoDecoder::SetSoftware(bool on) { g_software_decode = on; }
+bool VideoDecoder::software() { return g_software_decode; }
 
 VideoDecoder::VideoDecoder(FrameFor frame, Ready ready) : frame_for_(std::move(frame)), ready_(std::move(ready)) {
   Open(false);
@@ -373,6 +385,7 @@ void VideoDecoder::Open(bool hevc, int av1_width, int av1_height) {
   impl_.reset();
   impl_ = std::make_unique<Impl>();
   impl_->hevc = hevc;
+  impl_->software = software() && !av1_width && !color_;
   impl_->av1_width = av1_width;
   impl_->av1_height = av1_height;
   impl_->frame_for = frame_for_;
@@ -388,6 +401,8 @@ VideoDecoder::~VideoDecoder() = default;
 
 bool VideoDecoder::hardware() const { return impl_->manager != nullptr; }
 
+bool VideoDecoder::TakeDecoded() { return std::exchange(impl_->decoded, false); }
+
 bool VideoDecoder::hevc() const { return impl_->hevc; }
 
 bool VideoDecoder::av1() const { return impl_->av1_width > 0; }
@@ -396,6 +411,7 @@ namespace {
 std::mutex g_decode_probe_mutex;
 std::optional<bool> g_decode_av1;
 std::optional<bool> g_decode_hevc;
+bool g_decode_hevc_hardware = false;  // Set together with g_decode_hevc.
 std::map<uint8_t, bool> g_decode_hevc_color;
 }  // namespace
 
@@ -431,16 +447,50 @@ bool VideoDecoder::CanDecodeHevc(VideoSurfaces* surfaces) {
     std::lock_guard<std::mutex> lock(g_decode_probe_mutex);
     if (g_decode_hevc.has_value()) return *g_decode_hevc;
   }
-  bool supported = false;
+  // DXVA_ModeHEVC_VLD_Main. The transform also opens without it and then
+  // decodes on the CPU, so opening alone does not prove GPU decoding.
+  constexpr GUID main{0x5b11d51b, 0x2f4c, 0x4452, {0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0}};
+  ComPtr<ID3D11VideoDevice> video;
+  BOOL nv12 = FALSE;
+  const bool profile = surfaces && SUCCEEDED(surfaces->device()->QueryInterface(IID_PPV_ARGS(&video))) &&
+                       SUCCEEDED(video->CheckVideoDecoderFormat(&main, DXGI_FORMAT_NV12, &nv12)) && nv12;
+  bool supported = false, hardware = false;
   std::thread([&] {
     Impl probe;
     probe.hevc = true;
     probe.surfaces = surfaces;
     supported = probe.Init();
+    hardware = supported && profile && probe.manager;
   }).join();
+  DecodeLog("H.265 decode: %s", !supported ? "none" : hardware ? "GPU" : "CPU");
   std::lock_guard<std::mutex> lock(g_decode_probe_mutex);
   g_decode_hevc = supported;
+  g_decode_hevc_hardware = hardware;
   return supported;
+}
+
+bool VideoDecoder::HardwareHevc(VideoSurfaces* surfaces) {
+  if (!CanDecodeHevc(surfaces)) return false;
+  std::lock_guard<std::mutex> lock(g_decode_probe_mutex);
+  return g_decode_hevc_hardware;
+}
+
+std::vector<std::string> VideoDecoder::ListDecoders(VideoSurfaces* surfaces) {
+  std::vector<std::string> list;
+  const bool hevc = CanDecodeHevc(surfaces);
+  if (HardwareHevc(surfaces)) list.push_back("h265:hardware");
+  if (hevc) list.push_back("h265:software");
+  // DXVA_ModeH264_VLD_NoFGT.
+  constexpr GUID h264{0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+  ComPtr<ID3D11VideoDevice> video;
+  BOOL nv12 = FALSE;
+  if (surfaces && SUCCEEDED(surfaces->device()->QueryInterface(IID_PPV_ARGS(&video))) &&
+      SUCCEEDED(video->CheckVideoDecoderFormat(&h264, DXGI_FORMAT_NV12, &nv12)) && nv12) {
+    list.push_back("h264:hardware");
+  }
+  list.push_back("h264:software");
+  if (CanDecodeAv1(surfaces)) list.push_back("av1:hardware");
+  return list;
 }
 
 bool VideoDecoder::CanDecodeHevcColor(VideoSurfaces* surfaces, uint8_t color) {

@@ -56,7 +56,7 @@ func TestDesktopHandoff(t *testing.T) {
 			finished := make(chan struct{})
 			go func() {
 				defer close(finished)
-				_ = a.dial(b.address, func(c *wire) error {
+				_ = a.dial(b.address, false, func(c *wire) error {
 					if err := c.write(hello{Kind: "session", Device: a.self, Target: b.self.ID, Mode: proto.ModeControl, Profile: "balanced"}); err != nil {
 						return err
 					}

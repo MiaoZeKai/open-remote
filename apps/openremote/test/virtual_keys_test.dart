@@ -355,6 +355,133 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  test('scroll speed is saved only for the scroll strip', () {
+    Map<String, Object?> wheel([Object? speed]) => {
+      'id': 'w',
+      'type': 'wheel',
+      'cx': .5,
+      'cy': .5,
+      'speed': ?speed,
+    };
+    // Layouts saved before the setting existed use the normal speed.
+    expect(VKControl.fromJson(wheel())!.speed, 1);
+    expect(VKControl.fromJson(wheel('fast'))!.speed, 1);
+    expect(VKControl.fromJson(wheel(99))!.speed, VKControl.maxSpeed);
+    expect(VKControl.fromJson(wheel(0))!.speed, VKControl.minSpeed);
+    final fast = VKControl.fromJson(wheel(2.5))!;
+    expect(VKControl.fromJson(fast.toJson())!.speed, 2.5);
+    expect(VKControl.fromJson(wheel())!.toJson(), isNot(contains('speed')));
+    // Both orientations share it.
+    final moved = fast.store(fast.at(portrait: true), portrait: true);
+    expect(moved.at(portrait: true).speed, 2.5);
+  });
+
+  for (final size in const [Size(820, 410), Size(393, 852)]) {
+    final portrait = size.height > size.width;
+    testWidgets(
+      'scroll speed can be set, ${portrait ? 'portrait' : 'landscape'}',
+      (tester) async {
+        const remote = MethodChannel('openremote_native/remote');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final wheel = <int>[];
+        messenger.setMockMethodCallHandler(remote, (call) async {
+          if (call.method == 'viewerStart') {
+            return {'id': 'wheel-keys', 'textureId': 1};
+          }
+          if (call.method == 'viewerInput') {
+            final input = (call.arguments as Map)['input'] as Map;
+            if (input['kind'] == 'wheel') wheel.add(input['dy'] as int);
+          }
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(remote, null));
+        SharedPreferences.setMockInitialValues({});
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ORTheme.build(brightness: Brightness.dark),
+            home: PhoneSessionPage(
+              deviceName: 'Keys PC',
+              landscape: !portrait,
+              remote: const RemoteTarget(
+                server: 'https://remote.example.com',
+                token: 'test',
+                source: 'source',
+                target: 'wheel-target',
+                platform: 'windows',
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        for (final event in [
+          {'kind': 'accepted', 'mode': 'control'},
+          {'kind': 'video-size', 'width': 1920, 'height': 1080},
+        ]) {
+          await messenger.handlePlatformMessage(
+            remote.name,
+            const StandardMethodCodec().encodeMethodCall(
+              MethodCall('viewerEvent', {'id': 'wheel-keys', 'event': event}),
+            ),
+            (_) {},
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        Future<void> tap(Finder target) async {
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        Future<int> scroll() async {
+          wheel.clear();
+          final slide = await tester.startGesture(
+            tester.getCenter(find.byType(ORPadWheel)),
+          );
+          await slide.moveBy(const Offset(0, 22));
+          await slide.moveBy(const Offset(0, 10));
+          await slide.up();
+          await tester.pumpAndSettle();
+          return wheel.last;
+        }
+
+        expect(await scroll(), 64);
+
+        await tap(find.byKey(const ValueKey('vk-pill')));
+        await tap(find.byKey(const ValueKey('vk-edit-current')));
+        await tap(find.byKey(const ValueKey('vk-edit-wheel')));
+        final slider = find.byKey(const ValueKey('vk-speed'));
+        expect(slider.hitTestable(), findsOneWidget);
+        expect(find.byKey(const ValueKey('vk-size')), findsOneWidget);
+        // The sheet leaves the strip it changes in view.
+        expect(
+          find.byKey(const ValueKey('vk-edit-wheel')).hitTestable(),
+          findsOneWidget,
+        );
+        final bar = tester.getRect(slider);
+        await tester.dragFrom(bar.center, Offset(bar.width, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('3.0×'), findsOneWidget);
+
+        await tap(find.byKey(const ValueKey('vk-save')));
+        expect(await scroll(), 192);
+        final store = await SharedPreferences.getInstance();
+        final saved = VKLibrary.decode(store.getString(VKLibrary.storageKey));
+        expect(
+          saved.layouts.single.controls
+              .singleWhere((c) => c.type == VKType.wheel)
+              .speed,
+          3,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   testWidgets('portrait settings use a full-width sheet clear of the key', (
     tester,
   ) async {
@@ -420,7 +547,8 @@ void main() {
     await tap(find.text('F'));
     final size = find.byKey(const ValueKey('vk-size'));
     final added = find.byWidgetPredicate(
-      (w) => w.key is ValueKey<String> &&
+      (w) =>
+          w.key is ValueKey<String> &&
           (w.key! as ValueKey<String>).value.startsWith('vk-edit-c') &&
           w.key != const ValueKey('vk-edit-cursor'),
     );
@@ -433,10 +561,7 @@ void main() {
     // Moved low, the sheet opens above it.
     await tester.drag(added, const Offset(0, 200));
     await tester.pumpAndSettle();
-    expect(
-      tester.getRect(size).bottom,
-      lessThan(tester.getRect(added).top),
-    );
+    expect(tester.getRect(size).bottom, lessThan(tester.getRect(added).top));
     debugDefaultTargetPlatformOverride = null;
   });
 

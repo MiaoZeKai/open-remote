@@ -237,6 +237,7 @@ final class WindowCaptureManager {
       } else {
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
       }
+      cfg.useStandardColor()
       cfg.scalesToFit = true
       cfg.showsCursor = false
       cfg.queueDepth = 3
@@ -271,6 +272,7 @@ final class WindowCaptureManager {
       cfg.width = width
       cfg.height = height
       cfg.pixelFormat = kCVPixelFormatType_32BGRA
+      cfg.useStandardColor()
       cfg.scalesToFit = true
       cfg.showsCursor = false
       cfg.backgroundColor = Self.opaqueBlackCGColor
@@ -636,6 +638,7 @@ final class WindowCaptureManager {
           pCfg.width = max(2, Int((popup.frame.width * scaleNow).rounded()))
           pCfg.height = max(2, Int((popup.frame.height * scaleNow).rounded()))
           pCfg.pixelFormat = kCVPixelFormatType_32BGRA
+          pCfg.useStandardColor()
           pCfg.showsCursor = false
           pCfg.ignoreShadowsSingleWindow = true
           pCfg.ignoreGlobalClipSingleWindow = true

@@ -59,9 +59,11 @@ type rxTransfer struct {
 	destDir       string
 	baseName      string
 	size          int64
+	startOffset   int64
 	written       int64
 	modTime       int64
 	conflict      string
+	sizeKnown     bool
 	hasher        hash.Hash
 	onBytes       func(delta int, total int64)
 	finishPending bool
@@ -325,7 +327,10 @@ func (e *PeerEngine) request(ctx context.Context, req CtrlMessage) (CtrlMessage,
 
 func (e *PeerEngine) onCtrlMessage(m CtrlMessage) {
 	switch m.Kind {
-	case "sys_info_resp", "mkdir_resp", "mkdir_tree_resp", "rename_resp", "delete_resp", "tx_pull_resp":
+	case "sys_info_resp", "mkdir_resp", "mkdir_tree_resp", "rename_resp", "delete_resp":
+		e.resolveWaiter(m)
+	case "tx_pull_resp":
+		e.handleTxPullResp(m)
 		e.resolveWaiter(m)
 	case "list_dir_resp":
 		e.accumulateListResp(m)

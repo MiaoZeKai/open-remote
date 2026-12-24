@@ -78,7 +78,7 @@ class _AssistPageState extends State<AssistPage> {
     } on ORClientFailure catch (e) {
       if (mounted) {
         setState(
-          () => _statusError = e.message ?? S.of(context).operationFailed,
+          () => _statusError = S.of(context).reason(e.message) ?? S.of(context).operationFailed,
         );
       }
     } finally {
@@ -97,7 +97,7 @@ class _AssistPageState extends State<AssistPage> {
     } on ORClientFailure catch (e) {
       if (mounted) {
         setState(
-          () => _statusError = e.message ?? S.of(context).operationFailed,
+          () => _statusError = S.of(context).reason(e.message) ?? S.of(context).operationFailed,
         );
       }
     } finally {
@@ -157,7 +157,7 @@ class _AssistPageState extends State<AssistPage> {
       await g.updateAssistSettings(verifyMode: chosen);
     } on ORClientFailure catch (e) {
       if (mounted) {
-        setState(() => _statusError = e.message ?? s.operationFailed);
+        setState(() => _statusError = s.reason(e.message) ?? s.operationFailed);
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -487,7 +487,7 @@ class _AssistPageState extends State<AssistPage> {
             if ((_statusError ?? g.assistError) != null) ...[
               const SizedBox(height: ORSpace.md),
               Text(
-                (_statusError ?? g.assistError)!,
+                s.said((_statusError ?? g.assistError)!),
                 style: t.caption.copyWith(color: c.danger),
               ),
             ],

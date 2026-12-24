@@ -301,6 +301,7 @@ int wmain(int argc, wchar_t** argv) {
       format.bitrate = static_cast<int>(json::Num(*command, "bitrate", 2000000));
       format.hevc = json::Bool(*command, "hevc");
       format.av1 = json::Bool(*command, "av1");
+      format.encoder = json::Str(*command, "encoder");
       const auto color = json::Num(*command, "color");
       format.color = color == 1 ? 1 : color == 2 ? 2 : 0;
       const int capture_id = static_cast<int>(json::Num(*command, "captureId"));

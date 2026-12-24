@@ -7,6 +7,7 @@ package viewer
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/pepedd864/open-remote/internal/filetransfer"
@@ -103,6 +104,13 @@ func (s *viewerSession) handleChannel(peer *webrtc.PeerConnection, dc *webrtc.Da
 		}
 		dc.OnClose(func() {
 			s.mediaOutput.withActive(peer, func() { s.out.event(Event{Kind: "microphone-unavailable"}) })
+		})
+	case hostio.GamepadControl, hostio.GamepadMotion:
+		if dc.Label() == hostio.GamepadControl {
+			s.bindGamepadControl(peer, dc)
+		}
+		dc.OnClose(func() {
+			s.mediaOutput.withActive(peer, func() { s.out.event(Event{Kind: "gamepad-unavailable"}) })
 		})
 	case "input-v1", "motion-v1":
 	case "clipboard-v1":
@@ -248,8 +256,11 @@ func (s *viewerSession) handleQualityChannelMessage(dc *webrtc.DataChannel, mess
 		if reply.Kind == "codec-options" && s.mediaOutput.activeCodec == "" && hostio.ValidCodecPreference(reply.Codec) {
 			s.mediaOutput.activeCodec = reply.Codec
 		}
+		for i := range reply.Codecs {
+			reply.Codecs[i].SoftwareDecode = slices.Contains(SoftwareCodecs, reply.Codecs[i].Codec)
+		}
 		s.out.event(Event{Kind: reply.Kind, ID: reply.ID, Error: reply.Error, ErrorCode: reply.ErrorCode, Codec: reply.Codec,
-			CodecPreference: reply.Preference, Codecs: reply.Codecs, Encoder: displayText(reply.Encoder), Capture: displayText(reply.Capture)})
+			CodecPreference: hostio.JoinCodecChoice(reply.Preference, reply.PreferredBackend), Codecs: reply.Codecs, Encoder: displayText(reply.Encoder), Capture: displayText(reply.Capture)})
 	case "capabilities":
 		if reply.Version == 1 {
 			if reply.MaxBitrate < hostio.MinVideoBitrate || reply.MaxBitrate > hostio.MaxVideoBitrate {
@@ -368,6 +379,9 @@ func (s *viewerSession) handleCommand(cmd Command, ok bool) bool {
 	case "microphone-start", "microphone-stop", "microphone-packet":
 		s.handleMicrophoneCommand(cmd)
 		return false
+	case "gamepad-connect", "gamepad-state", "gamepad-disconnect":
+		s.handleGamepadCommand(cmd)
+		return false
 	}
 	if !s.isConnected {
 		if cmd.Kind == "display-set" || cmd.Kind == "display-add" || cmd.Kind == "display-remove" || cmd.Kind == "display-config" || cmd.Kind == "display-primary" {
@@ -463,7 +477,8 @@ func (s *viewerSession) handleCommand(cmd Command, ok bool) bool {
 			})
 		}
 	case "video-codec-set":
-		request := hostio.QualityMessage{Kind: "set-codec", ID: cmd.ID, Preference: cmd.Codec}
+		codec, backend := hostio.SplitCodecChoice(cmd.Codec)
+		request := hostio.QualityMessage{Kind: "set-codec", ID: cmd.ID, Preference: codec, PreferredBackend: backend}
 		if dc := s.channels["quality-v1"]; dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen && hostio.ValidCodecRequest(request) {
 			if body, err := json.Marshal(request); err == nil && dc.SendText(string(body)) == nil {
 				return false

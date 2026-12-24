@@ -125,7 +125,7 @@ Future<void> runDeviceTool(
     }
     message(tool == DeviceTool.wake ? s.wakePacketSent : s.deviceToolSent);
   } on ORClientFailure catch (error) {
-    message(error.message ?? s.deviceToolFailed);
+    message(s.reason(error.message) ?? s.deviceToolFailed);
   }
 }
 

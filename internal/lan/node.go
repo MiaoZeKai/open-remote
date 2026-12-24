@@ -43,6 +43,14 @@ const protocol = "openremote-lan/1"
 var validID = regexp.MustCompile("^[a-f0-9]{32}$")
 var validKey = regexp.MustCompile("^[a-f0-9]{64}$")
 var errDenied = errors.New("untrusted LAN connection")
+var errClosed = errors.New("host recently refused to pair")
+var errDeclined = errors.New("pairing was not approved")
+
+// A relayed overlay path can take more than 600 ms per round trip.
+const localWait, routedWait = 5 * time.Second, 15 * time.Second
+
+// A refused device may not prompt again for this long.
+const refusalPause = 10 * time.Minute
 
 type Device struct {
 	ID       string `json:"id"`
@@ -76,6 +84,9 @@ type command struct {
 	Address   string                    `json:"address"`
 	ID        string                    `json:"id"`
 	Allow     bool                      `json:"allow"`
+	Routed    bool                      `json:"routed"`
+	Public    bool                      `json:"public"`
+	Ticket    string                    `json:"ticket"`
 }
 type event map[string]any
 type identity struct {
@@ -90,8 +101,10 @@ type node struct {
 	hostToken  string
 	mu         sync.Mutex
 	address    map[string]string
+	seenAt     map[string]time.Time
 	peers      map[string]identity
 	visible    bool
+	refused    map[string]time.Time // by address, since a key is free to change
 	active     map[net.Conn]string
 	pending    map[string]chan bool
 	pairSlot   chan struct{}
@@ -105,6 +118,9 @@ type node struct {
 	outMu      sync.Mutex
 	send       func(event)
 	allowed    func(net.IP) bool
+	routable   func(net.IP) bool
+	internet   func(net.IP) bool
+	public     publicGate
 }
 
 func token() string          { b := make([]byte, 30); rand.Read(b); return "lan:" + hex.EncodeToString(b) }
@@ -133,13 +149,21 @@ func newNode(ctx context.Context, cmd command, send func(event)) (*node, error) 
 	}
 	n := &node{
 		self: cmd.Device, ctx: ctx, visible: cmd.Visible, hostToken: token(), send: send,
-		cert:      tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
-		address:   make(map[string]string),
-		peers:     make(map[string]identity),
-		active:    make(map[net.Conn]string),
-		pending:   make(map[string]chan bool),
-		pairSlot:  make(chan struct{}, 1),
-		allowed:   onLink,
+		cert:     tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
+		address:  make(map[string]string),
+		seenAt:   make(map[string]time.Time),
+		peers:    make(map[string]identity),
+		active:   make(map[net.Conn]string),
+		pending:  make(map[string]chan bool),
+		pairSlot: make(chan struct{}, 1),
+		refused:  make(map[string]time.Time),
+		allowed:  onLink,
+		routable: routable,
+		internet: publicAddress,
+		public: publicGate{
+			allowed: cmd.Public, inbound: make(map[net.Conn]string),
+			pending: make(map[string]int), rejected: make(map[string]rejects),
+		},
 		workers:   make(map[string]chan *worker),
 		replies:   make(map[string]chan json.RawMessage),
 		automatic: make(map[string]bool),
@@ -174,19 +198,65 @@ func onLink(ip net.IP) bool {
 	}
 	return false
 }
+
+// routable covers peers behind Tailscale, ZeroTier, WireGuard and similar
+// networks, including their subnet routes. Tailscale uses 100.64.0.0/10.
+// Such a path is less trusted than the local link: see serve and dial.
+func routable(ip net.IP) bool {
+	v4 := ip.To4()
+	return v4 != nil && (v4.IsPrivate() || v4[0] == 100 && v4[1]&0xc0 == 64)
+}
+
+// A device has no multicast discovery across a routed network, so its address
+// must survive a restart. Derive the port from the installation key.
+func listenLAN(pin string) (net.Listener, error) {
+	if key, err := hex.DecodeString(pin); err == nil && len(key) >= 2 {
+		port := 40000 + int(binary.BigEndian.Uint16(key))%9000
+		if l, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", port)); err == nil {
+			return l, nil
+		}
+	}
+	return net.Listen("tcp4", "0.0.0.0:0")
+}
 func (n *node) peer(id string) (identity, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	p, ok := n.peers[id]
 	return p, ok
 }
-func (n *node) open() bool { n.mu.Lock(); defer n.mu.Unlock(); return n.visible }
+
+// open reports whether an unpaired device may ask this one to pair. The user
+// still compares the numbers and approves every request.
+func (n *node) open() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.visible
+}
+
+func (n *node) refuse(w *wire) {
+	host, _, _ := net.SplitHostPort(w.RemoteAddr().String())
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for ip, at := range n.refused {
+		if time.Since(at) >= refusalPause {
+			delete(n.refused, ip)
+		}
+	}
+	n.refused[host] = time.Now()
+}
+func (n *node) paused(host string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	at, ok := n.refused[host]
+	return ok && time.Since(at) < refusalPause
+}
 func (n *node) forget(id string) {
 	n.mu.Lock()
 	delete(n.peers, id)
 	delete(n.automatic, id)
 	delete(n.terminals, id)
 	delete(n.address, id)
+	delete(n.seenAt, id)
 	for c, k := range n.active {
 		if k == id {
 			delete(n.active, c)
@@ -202,9 +272,9 @@ func (n *node) forget(id string) {
 	n.mu.Unlock()
 	n.emit(event{"kind": "forgot", "id": id})
 }
-func (n *node) runConn(c *tls.Conn, fn func(*wire) error) error {
+func (n *node) runConn(c *tls.Conn, wait time.Duration, fn func(*wire) error) error {
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(wait))
 	n.mu.Lock()
 	if n.ctx.Err() != nil {
 		n.mu.Unlock()
@@ -238,12 +308,22 @@ func (n *node) track(w *wire, id string) bool {
 	n.active[w.Conn] = id
 	return true
 }
-func (n *node) dial(address string, fn func(*wire) error) error {
+
+// dial reaches a routed peer only for an address the user entered or a device
+// that is already paired, never for one learned from discovery.
+func (n *node) dial(address string, routed bool, fn func(*wire) error) error {
 	addr, e := netip.ParseAddrPort(address)
-	if e != nil || addr.Port() == 0 || !addr.Addr().Is4() || !n.allowed(net.IP(addr.Addr().AsSlice())) {
+	if e != nil || addr.Port() == 0 || !addr.Addr().Is4() {
 		return errDenied
 	}
-	d := net.Dialer{Timeout: 3 * time.Second, KeepAlive: 10 * time.Second}
+	timeout, wait := 3*time.Second, localWait
+	if ip := net.IP(addr.Addr().AsSlice()); !n.allowed(ip) {
+		if !routed || !(n.routable(ip) || n.internet(ip)) {
+			return errDenied
+		}
+		timeout, wait = 8*time.Second, routedWait
+	}
+	d := net.Dialer{Timeout: timeout, KeepAlive: 10 * time.Second}
 	c, e := d.DialContext(n.ctx, "tcp4", addr.String())
 	if e != nil {
 		return e
@@ -251,7 +331,7 @@ func (n *node) dial(address string, fn func(*wire) error) error {
 	// Discovery has no PKI. TLS proves key possession. A session must match
 	// both pins before any signaling; first pairing requires a human check.
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{protocol}, Certificates: []tls.Certificate{n.cert}, InsecureSkipVerify: true}
-	return n.runConn(tls.Client(c, cfg), fn)
+	return n.runConn(tls.Client(c, cfg), wait, fn)
 }
 
 type wire struct {
@@ -262,6 +342,9 @@ type wire struct {
 
 func (w *wire) read(dst any) error {
 	if !w.scan.Scan() {
+		if err := w.scan.Err(); err != nil {
+			return err
+		}
 		return io.EOF
 	}
 	return json.Unmarshal(w.scan.Bytes(), dst)
@@ -278,35 +361,71 @@ type hello struct {
 	Mode    string `json:"mode,omitempty"`
 	Profile string `json:"profile,omitempty"`
 	Trusted bool   `json:"trusted,omitempty"`
+	Masked  bool   `json:"masked,omitempty"` // the name follows after approval
 	Usage   string `json:"usage,omitempty"`
+	Ticket  string `json:"ticket,omitempty"` // from the pairing code
 }
 
 func (n *node) serve(c net.Conn) error {
-	if !n.allowed(c.RemoteAddr().(*net.TCPAddr).IP) {
-		c.Close()
-		return errDenied
+	ip := c.RemoteAddr().(*net.TCPAddr).IP
+	local := n.allowed(ip)
+	wait := localWait
+	known, public, accepted := func() {}, false, false
+	if !local {
+		if !n.routable(ip) {
+			var enter func()
+			var leave func(bool)
+			ok := false
+			if n.internet(ip) {
+				enter, leave, ok = n.enterPublic(c, ip.String())
+			}
+			if !ok {
+				c.Close()
+				return errDenied
+			}
+			known, public = enter, true
+			defer func() { leave(accepted) }()
+		}
+		wait = routedWait
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{protocol}, ClientAuth: tls.RequireAnyClientCert, Certificates: []tls.Certificate{n.cert}}
-	return n.runConn(tls.Server(c, cfg), func(w *wire) error {
+	return n.runConn(tls.Server(c, cfg), wait, func(w *wire) error {
 		var h hello
 		if w.read(&h) != nil || w.pin == n.self.Pin || !h.Device.valid() || h.Device.ID == n.self.ID || h.Device.Pin != w.pin {
 			return errDenied
 		}
-		p, known := n.peer(h.Device.ID)
-		trusted := known && p.Pin == w.pin
-		if !trusted && !n.open() {
+		p, paired := n.peer(h.Device.ID)
+		trusted := paired && p.Pin == w.pin
+		if !trusted && (!n.open() || public && !n.checkTicket(h.Ticket, false)) {
 			return errDenied
+		}
+		accepted = true
+		if trusted {
+			known()
+		}
+		// A routed network may hold strangers. They learn the name of this
+		// device only after the user approves the pairing.
+		self := n.self
+		if !local && !trusted {
+			self.Name = "OpenRemote"
 		}
 		switch h.Kind {
 		case "probe", "pair":
-			if h.Kind == "pair" && (!n.open() || h.Target != n.self.ID || known && !trusted) {
+			if h.Kind == "pair" && (!n.open() || h.Target != n.self.ID || paired && !trusted) {
 				return errDenied
 			}
-			if e := w.write(hello{Kind: h.Kind, Device: n.self, Trusted: trusted, Usage: n.usageFor(h.Device)}); e != nil {
+			if h.Kind == "pair" && n.paused(ip.String()) {
+				_ = w.write(hello{Kind: "closed"})
+				return errClosed
+			}
+			if h.Kind == "pair" && public && !trusted && !n.checkTicket(h.Ticket, true) {
+				return errDenied
+			}
+			if e := w.write(hello{Kind: h.Kind, Device: self, Masked: self != n.self, Trusted: trusted, Usage: n.usageFor(h.Device)}); e != nil {
 				return e
 			}
 			if h.Kind == "pair" {
-				return n.confirm(w, h.Device, true)
+				return n.confirm(w, self, h.Device, true, self != n.self)
 			}
 			return nil
 		case "service", "session":
@@ -321,43 +440,66 @@ func (n *node) serve(c net.Conn) error {
 		return errDenied
 	})
 }
+
+// failure tells the user interface what the user can do about an address.
+func failure(err error) string {
+	var op *net.OpError
+	var timeout net.Error
+	switch {
+	case errors.Is(err, errClosed):
+		return "closed"
+	case errors.Is(err, errDeclined):
+		return "declined"
+	case errors.As(err, &op) && op.Op == "dial":
+		return "offline"
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return "slow"
+	}
+	return "refused"
+}
 func (n *node) discover(cmd command) error {
-	return n.dial(cmd.Address, func(w *wire) error {
+	return n.dial(cmd.Address, cmd.Routed, func(w *wire) error {
 		if w.pin == n.self.Pin || cmd.Kind == "pair" && w.pin != cmd.Device.Pin {
 			return errDenied
 		}
-		self := n.self
-		if cmd.Kind == "probe" {
-			n.mu.Lock()
-			paired := false
-			for _, p := range n.peers {
-				if p.Pin == w.pin {
-					paired = true
-					break
-				}
-			}
-			n.mu.Unlock()
-			if !paired {
-				self.Name = "OpenRemote"
-				self.ID = token()[4:36]
-			}
+		paired := n.pairedPin(w.pin)
+		// The pairing code names the host's key. Only that host may see the
+		// ticket, and a public address may lead to nobody else.
+		invited := cmd.Device.Pin != "" && w.pin == cmd.Device.Pin
+		if cmd.Device.Pin != "" && !invited || !paired && !invited && n.publicTarget(cmd.Address) {
+			return errDenied
 		}
-		if e := w.write(hello{Kind: cmd.Kind, Device: self, Target: cmd.Device.ID}); e != nil {
+		self := n.self
+		if cmd.Kind == "probe" && !paired {
+			self.Name = "OpenRemote"
+			self.ID = token()[4:36]
+		}
+		greeting := hello{Kind: cmd.Kind, Device: self, Target: cmd.Device.ID}
+		if invited {
+			greeting.Ticket = cmd.Ticket
+		}
+		if e := w.write(greeting); e != nil {
 			return e
 		}
 		var h hello
-		if w.read(&h) != nil || h.Kind != cmd.Kind || !h.Device.valid() || h.Device.ID == n.self.ID || h.Device.Pin != w.pin {
+		if e := w.read(&h); e != nil {
+			return e
+		}
+		if h.Kind == "closed" {
+			return errClosed
+		}
+		if h.Kind != cmd.Kind || !h.Device.valid() || h.Device.ID == n.self.ID || h.Device.Pin != w.pin {
 			return errDenied
 		}
 		if cmd.Kind == "pair" {
 			if h.Device.ID != cmd.Device.ID {
 				return errDenied
 			}
-			if err := n.confirm(w, h.Device, false); err != nil {
+			if err := n.confirm(w, n.self, h.Device, false, h.Masked); err != nil {
 				return err
 			}
 			n.mu.Lock()
-			n.address[h.Device.ID] = cmd.Address
+			n.address[h.Device.ID], n.seenAt[h.Device.ID] = cmd.Address, time.Now()
 			n.mu.Unlock()
 			return nil
 		}
@@ -365,20 +507,37 @@ func (n *node) discover(cmd command) error {
 		if known && p.Pin != w.pin {
 			return errDenied
 		}
+		address := cmd.Address
 		if known && h.Trusted {
-			n.mu.Lock()
-			n.address[h.Device.ID] = cmd.Address
-			n.mu.Unlock()
+			address = n.remember(h.Device.ID, cmd.Address)
 		}
 		usage := ""
 		if known && h.Trusted && (h.Usage == "lan" || h.Usage == "account") {
 			usage = h.Usage
 		}
-		n.emit(event{"kind": "seen", "device": h.Device, "address": cmd.Address, "trusted": known && h.Trusted, "usage": usage})
+		n.emit(event{"kind": "seen", "device": h.Device, "address": address, "probed": cmd.Address, "trusted": known && h.Trusted, "usage": usage})
 		return nil
 	})
 }
-func (n *node) confirm(w *wire, d Device, incoming bool) error {
+
+// remember keeps a working local address when the same device also answers
+// over a routed network, and returns the address in use.
+func (n *node) remember(id, address string) string {
+	local := func(s string) bool {
+		a, err := netip.ParseAddrPort(s)
+		return err == nil && n.allowed(net.IP(a.Addr().AsSlice()))
+	}
+	routed := !local(address)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	old := n.address[id]
+	if routed && old != "" && old != address && time.Since(n.seenAt[id]) < 25*time.Second && local(old) {
+		return old
+	}
+	n.address[id], n.seenAt[id] = address, time.Now()
+	return address
+}
+func (n *node) confirm(w *wire, self, d Device, incoming, masked bool) error {
 	select {
 	case n.pairSlot <- struct{}{}:
 		defer func() { <-n.pairSlot }()
@@ -397,7 +556,7 @@ func (n *node) confirm(w *wire, d Device, incoming bool) error {
 	st := w.ConnectionState()
 	// Both certificates and the specific TLS handshake are bound to the
 	// comparison. Neither side sends the number over the network.
-	a, b := n.self, d
+	a, b := self, d
 	if incoming {
 		a, b = b, a
 	}
@@ -430,20 +589,40 @@ func (n *node) confirm(w *wire, d Device, incoming bool) error {
 	for local != nil || remote != nil {
 		select {
 		case ok := <-local:
-			if !ok || w.write("approve") != nil {
-				return errDenied
+			if !ok {
+				if incoming {
+					n.refuse(w)
+				}
+				return errDeclined
+			}
+			if w.write("approve") != nil {
+				return errDeclined
 			}
 			local = nil
 		case ok := <-remote:
 			if !ok {
-				return errDenied
+				return errDeclined
 			}
 			remote = nil
 		case <-n.ctx.Done():
 			return n.ctx.Err()
 		case <-timeout.C:
+			return errDeclined
+		}
+	}
+	if masked && incoming {
+		if err := w.write(hello{Kind: "name", Device: n.self}); err != nil {
+			return err
+		}
+	} else if masked {
+		var h hello
+		if err := w.read(&h); err != nil {
+			return err
+		}
+		if h.Kind != "name" || !h.Device.valid() || h.Device.ID != d.ID || h.Device.Pin != d.Pin || h.Device.Platform != d.Platform {
 			return errDenied
 		}
+		d.Name = h.Device.Name
 	}
 	n.mu.Lock()
 	if n.active[w.Conn] != d.ID || incoming && !n.visible {
@@ -509,7 +688,7 @@ func run(parent context.Context, in io.Reader, out io.Writer, allowHost bool) er
 	port := 0
 	slots := make(chan struct{}, 32)
 	if allowHost && init.Host {
-		l, err := net.Listen("tcp4", "0.0.0.0:0")
+		l, err := listenLAN(n.self.Pin)
 		if err != nil {
 			return err
 		}
@@ -557,6 +736,10 @@ func run(parent context.Context, in io.Reader, out io.Writer, allowHost bool) er
 			n.mu.Lock()
 			n.visible = cmd.Visible
 			n.mu.Unlock()
+		case "show-code":
+			n.showCode(cmd.Allow)
+		case "public":
+			n.allowPublic(cmd.Allow)
 		case "auto":
 			n.mu.Lock()
 			if _, ok := n.peers[cmd.ID]; ok {
@@ -595,8 +778,11 @@ func run(parent context.Context, in io.Reader, out io.Writer, allowHost bool) er
 			case slots <- struct{}{}:
 				go func() {
 					defer func() { <-slots }()
-					if n.discover(cmd) != nil && cmd.Kind == "pair" {
-						n.emit(event{"kind": "failed", "id": cmd.Device.ID})
+					err := n.discover(cmd)
+					if err != nil && cmd.Kind == "pair" {
+						n.emit(event{"kind": "failed", "id": cmd.Device.ID, "reason": failure(err)})
+					} else if err != nil && cmd.Routed {
+						n.emit(event{"kind": "unreachable", "address": cmd.Address, "reason": failure(err)})
 					}
 				}()
 			default:

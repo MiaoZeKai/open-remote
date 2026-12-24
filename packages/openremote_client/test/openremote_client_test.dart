@@ -37,6 +37,14 @@ void main() {
         'http://10.0.0.42:8080',
       );
       expect(
+        OpenRemoteClient.normalizeServer('http://100.101.2.3:8080').toString(),
+        'http://100.101.2.3:8080',
+      );
+      expect(
+        () => OpenRemoteClient.normalizeServer('http://100.128.0.1:8080'),
+        throwsA(isA<ORClientFailure>()),
+      );
+      expect(
         OpenRemoteClient.normalizeServer('http://127.0.0.1:8080').toString(),
         'http://127.0.0.1:8080',
       );

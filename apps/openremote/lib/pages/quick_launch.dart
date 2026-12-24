@@ -71,7 +71,7 @@ class _DeviceQuickLaunchState extends State<DeviceQuickLaunch> {
       if (mounted && sequence == _loadSequence) setState(() => _list = list);
     } on ORClientFailure catch (error) {
       if (mounted && sequence == _loadSequence) {
-        setState(() => _error = error.message ?? S.of(context).operationFailed);
+        setState(() => _error = S.of(context).reason(error.message) ?? S.of(context).operationFailed);
       }
     } finally {
       if (mounted && sequence == _loadSequence) {
@@ -99,7 +99,7 @@ class _DeviceQuickLaunchState extends State<DeviceQuickLaunch> {
       if (!mounted) return;
       if (error.code == 'http_409') await _load(refresh: true);
       if (mounted) {
-        setState(() => _error = error.message ?? S.of(context).operationFailed);
+        setState(() => _error = S.of(context).reason(error.message) ?? S.of(context).operationFailed);
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -502,7 +502,7 @@ class _QuickAppPickerState extends State<_QuickAppPicker> {
                           children: [
                             Text(
                               error is ORClientFailure
-                                  ? error.message ?? s.operationFailed
+                                  ? s.reason(error.message) ?? s.operationFailed
                                   : s.operationFailed,
                               textAlign: TextAlign.center,
                             ),

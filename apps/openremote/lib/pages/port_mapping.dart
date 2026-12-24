@@ -232,7 +232,7 @@ class _PortMappingDialogState extends State<_PortMappingDialog> {
       );
     } on ORClientFailure catch (error) {
       if (mounted) {
-        setState(() => row.error = error.message ?? s.deviceToolFailed);
+        setState(() => row.error = s.reason(error.message) ?? s.deviceToolFailed);
       }
     } catch (_) {
       if (mounted) setState(() => row.error = s.localPortInUse);

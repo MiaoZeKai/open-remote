@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	sigproto "github.com/pepedd864/open-remote/internal/signal/proto"
 )
 
 // hostKeySuffix marks a device's host connection in broker.devices, next to
@@ -160,7 +162,7 @@ func (b *broker) accountEvents(w http.ResponseWriter, r *http.Request) {
 		accountError(w, 404, "服务器未启用账号功能")
 		return
 	}
-	p, closeConn := b.upgrade(w, r)
+	p, closeConn := b.upgrade(w, r, "")
 	if p == nil {
 		return
 	}
@@ -177,6 +179,10 @@ func (b *broker) accountEvents(w http.ResponseWriter, r *http.Request) {
 	owner, ok := b.config.Accounts.authenticate("Bearer " + auth.Token)
 	if !ok {
 		p.send(ctx, Message{Kind: "error", Error: "请重新登录"})
+		return
+	}
+	if !b.claimAccount(p, owner.User) {
+		p.send(ctx, Message{Kind: "error", Error: "服务器连接数已满", ErrorCode: sigproto.ErrServerFull})
 		return
 	}
 	entry := &watcher{owner: owner, changed: make(chan struct{}, 1), notifications: make(chan struct{}, 1), stop: stop}
@@ -246,7 +252,7 @@ func (b *broker) accountPresenceWithSuffix(w http.ResponseWriter, r *http.Reques
 		accountError(w, 401, "请重新登录")
 		return
 	}
-	p, closeConn := b.upgrade(w, r)
+	p, closeConn := b.upgrade(w, r, owner.User)
 	if p == nil {
 		return
 	}

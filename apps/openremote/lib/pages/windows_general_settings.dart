@@ -124,6 +124,36 @@ class _DesktopGeneralSettingsState extends State<DesktopGeneralSettings> {
     });
   }
 
+  Widget _select<T extends Object>(
+    Map<T, String> labels,
+    T value,
+    Future<void> Function(T) save,
+  ) => Builder(
+    builder: (anchor) => ORSelectField(
+      value: labels[value]!,
+      onTap: _busy
+          ? null
+          : () async {
+              final selected = await showOUPopover<T>(
+                anchor,
+                builder: (context) => ORMenuPanel(
+                  width: 220,
+                  entries: [
+                    for (final entry in labels.entries)
+                      ORMenuItem(
+                        label: entry.value,
+                        checked: entry.key == value,
+                        onTap: () => Navigator.pop(context, entry.key),
+                      ),
+                  ],
+                ),
+              );
+              if (!mounted || selected == null || selected == value) return;
+              await _mutate(() => save(selected));
+            },
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
@@ -154,34 +184,10 @@ class _DesktopGeneralSettingsState extends State<DesktopGeneralSettings> {
                 : WinApp.supported
                 ? s.closeToTrayHint
                 : s.closeToTrayHintLinux,
-            trailing: Builder(
-              builder: (anchor) => ORSelectField(
-                value: labels[_closeAction]!,
-                onTap: _busy
-                    ? null
-                    : () async {
-                        final selected = await showOUPopover<CloseAction>(
-                          anchor,
-                          builder: (context) => ORMenuPanel(
-                            width: 220,
-                            entries: [
-                              for (final entry in labels.entries)
-                                ORMenuItem(
-                                  label: entry.value,
-                                  checked: entry.key == _closeAction,
-                                  onTap: () => Navigator.pop(context, entry.key),
-                                ),
-                            ],
-                          ),
-                        );
-                        if (!mounted ||
-                            selected == null ||
-                            selected == _closeAction) {
-                          return;
-                        }
-                        await _mutate(() => CloseToTray.save(selected));
-                      },
-              ),
+            trailing: _select(
+              labels,
+              _closeAction,
+              (selected) => CloseToTray.save(selected),
             ),
           ),
           if (_failed)

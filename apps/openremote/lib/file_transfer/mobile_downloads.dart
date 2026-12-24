@@ -303,7 +303,7 @@ Future<void> openDownloads(
       context,
       error.code == 'file_unavailable'
           ? s.downloadMissing
-          : error.message ?? s.downloadsOpenFailed,
+          : s.reason(error.message) ?? s.downloadsOpenFailed,
     );
   } on MissingPluginException {
     if (!context.mounted) return;

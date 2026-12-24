@@ -390,6 +390,7 @@ DeskCapture::DeskCapture(std::shared_ptr<DeskLink> link, const CaptureFormat& fo
                {V("bitrate"), EncodableValue(format.bitrate)},
                {V("hevc"), EncodableValue(format.hevc)},
                {V("av1"), EncodableValue(format.av1)},
+               {V("encoder"), EncodableValue(format.encoder)},
                {V("color"), EncodableValue(static_cast<int>(format.color))},
                {V("captureId"), EncodableValue(capture_id)},
                {V("display"), EncodableValue(Utf8(format.display))},

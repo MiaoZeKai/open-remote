@@ -378,7 +378,9 @@ func (s *hostSession) handleWindowRequest(req hostio.WindowMessage) {
 		}
 		for _, existing := range w.lanes {
 			if existing != nil && existing.stream.WindowID == req.WindowID {
-				s.events.send(Event{Kind: "window-focus", ScreenSlot: existing.slot, Epoch: existing.epoch, WindowID: req.WindowID})
+				if s.approved.Mode == sigproto.ModeControl {
+					s.events.send(Event{Kind: "window-focus", ScreenSlot: existing.slot, Epoch: existing.epoch, WindowID: req.WindowID})
+				}
 				s.publishWindowState("")
 				return
 			}

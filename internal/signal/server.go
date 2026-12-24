@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -93,6 +94,8 @@ type broker struct {
 	started        time.Time
 	sessions       map[string]*activeSession
 	deviceUpdates  map[string]*deviceUpdate
+	shareMu        sync.Mutex
+	shareCounts    map[string]int
 }
 
 type room struct {
@@ -128,6 +131,7 @@ type joinRequest struct {
 
 type peer struct {
 	sourceIP string
+	shares   []string // what this connection counts against; see broker.claim
 	ws       *websocket.Conn
 	in       chan Message
 	done     chan struct{}
@@ -273,29 +277,93 @@ func newServer(config ServerConfig) (http.Handler, *broker) {
 // file descriptor, so keep the service's LimitNOFILE above this.
 const DefaultMaxConnections = 1024
 
-func (b *broker) upgrade(w http.ResponseWriter, r *http.Request) (*peer, func()) {
+// minConnectionShare keeps a server with a low limit usable for a household.
+const minConnectionShare = 32
+
+// claim counts p against a share. One account or one public address may hold at
+// most a quarter of the connections, so neither can lock out everyone else.
+func (b *broker) claim(p *peer, share string) bool {
+	limit := max(minConnectionShare, cap(b.connections)/4)
+	b.shareMu.Lock()
+	defer b.shareMu.Unlock()
+	if b.shareCounts[share] >= limit {
+		kind, _, _ := strings.Cut(share, ":")
+		slog.Warn("connection_share_full", "ev", "connection_share_full", "share", kind, "limit", limit)
+		return false
+	}
+	if b.shareCounts == nil {
+		b.shareCounts = make(map[string]int)
+	}
+	b.shareCounts[share]++
+	p.shares = append(p.shares, share)
+	return true
+}
+
+func (b *broker) claimAccount(p *peer, user string) bool { return b.claim(p, "account:"+user) }
+
+func (b *broker) releaseShares(p *peer) {
+	b.shareMu.Lock()
+	defer b.shareMu.Unlock()
+	for _, share := range p.shares {
+		if b.shareCounts[share]--; b.shareCounts[share] <= 0 {
+			delete(b.shareCounts, share)
+		}
+	}
+	p.shares = nil
+}
+
+// addressShare is empty for an address that may stand for many users: a local
+// one is either a LAN client or a reverse proxy the server was not told about.
+// An IPv6 customer usually holds a whole /64.
+func addressShare(raw string) string {
+	ip, err := netip.ParseAddr(raw)
+	if err != nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return ""
+	}
+	if ip.Is6() {
+		network, _ := ip.Prefix(64)
+		return "ip:" + network.String()
+	}
+	return "ip:" + ip.String()
+}
+
+func refuseFull(w http.ResponseWriter) {
+	w.Header().Set(sigproto.ReasonHeader, sigproto.ErrServerFull)
+	w.Header().Set("Retry-After", "10")
+	http.Error(w, "服务器连接数已满", http.StatusServiceUnavailable)
+}
+
+// upgrade opens the WebSocket. user is the signed-in account, or empty when
+// only the first message tells; the caller then calls claimAccount.
+func (b *broker) upgrade(w http.ResponseWriter, r *http.Request, user string) (*peer, func()) {
 	select {
 	case b.connections <- struct{}{}:
 	default:
 		slog.Warn("connections_full", "ev", "connections_full", "limit", cap(b.connections))
-		w.Header().Set(sigproto.ReasonHeader, sigproto.ErrServerFull)
-		w.Header().Set("Retry-After", "10")
-		http.Error(w, "服务器连接数已满", http.StatusServiceUnavailable)
+		refuseFull(w)
+		return nil, nil
+	}
+	// Buffer enough incoming messages to absorb a burst of up to 64 initial
+	// trickle ICE candidates (see restartExchange) plus control messages
+	// without readLoop disconnecting the peer on backpressure.
+	p := &peer{sourceIP: b.clientIP(r), in: make(chan Message, 72), done: make(chan struct{})}
+	release := func() { b.releaseShares(p); <-b.connections }
+	address := addressShare(p.sourceIP)
+	if address != "" && !b.claim(p, address) || user != "" && !b.claimAccount(p, user) {
+		release()
+		refuseFull(w)
 		return nil, nil
 	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
-		<-b.connections
+		release()
 		return nil, nil
 	}
 	conn.SetReadLimit(messageLimit)
 	ctx, cancel := context.WithCancel(r.Context())
-	// Buffer enough incoming messages to absorb a burst of up to 64 initial
-	// trickle ICE candidates (see restartExchange) plus control messages
-	// without readLoop disconnecting the peer on backpressure.
-	p := &peer{sourceIP: b.clientIP(r), ws: conn, in: make(chan Message, 72), done: make(chan struct{})}
+	p.ws = conn
 	go p.readLoop(ctx)
-	return p, func() { cancel(); conn.CloseNow(); <-b.connections }
+	return p, func() { cancel(); conn.CloseNow(); release() }
 }
 
 func (p *peer) readLoop(ctx context.Context) {
@@ -374,7 +442,7 @@ func (b *broker) host(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	p, closeConn := b.upgrade(w, r)
+	p, closeConn := b.upgrade(w, r, "")
 	if p == nil {
 		return
 	}
@@ -417,7 +485,7 @@ func (b *broker) controller(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "尝试次数过多", http.StatusTooManyRequests)
 		return
 	}
-	p, closeConn := b.upgrade(w, r)
+	p, closeConn := b.upgrade(w, r, "")
 	if p == nil {
 		return
 	}
@@ -448,6 +516,10 @@ func (b *broker) controller(w http.ResponseWriter, r *http.Request) {
 		id, ok := b.config.Accounts.authenticate(authorization)
 		if !ok || msg.Code != "" || msg.AssistTarget != "" {
 			p.send(ctx, Message{Kind: "error", Error: "请登录后再连接账号设备"})
+			return
+		}
+		if !b.claimAccount(p, id.User) {
+			p.send(ctx, Message{Kind: "error", Error: "服务器连接数已满", ErrorCode: sigproto.ErrServerFull})
 			return
 		}
 		if msg.ResumeID != "" {
@@ -513,6 +585,10 @@ func (b *broker) controller(w http.ResponseWriter, r *http.Request) {
 		id, ok := b.config.Accounts.authenticate(authorization)
 		if !ok || msg.Code != "" {
 			p.send(ctx, Message{Kind: "error", Error: "请登录后再发起远程协助"})
+			return
+		}
+		if !b.claimAccount(p, id.User) {
+			p.send(ctx, Message{Kind: "error", Error: "服务器连接数已满", ErrorCode: sigproto.ErrServerFull})
 			return
 		}
 		request := joinRequest{restart: msg.ICERestart, viewer: p, mode: msg.Mode, profile: msg.Profile, relayOnly: msg.RelayOnly, source: msg.Source, done: make(chan struct{})}

@@ -26,14 +26,15 @@ class ReconnectWindow {
   bool _renewed = false;
 
   /// Time spent in the background does not count towards the deadline.
-  void renew(void Function() expired) {
+  void renew(void Function() expired, {bool first = false}) {
     end();
-    begin(expired);
+    begin(expired, first: first);
     _renewed = true;
   }
 
-  void begin(void Function() expired) {
-    _deadline ??= Timer(const Duration(seconds: 60), () {
+  /// A first connection gives up sooner: nothing is on screen to wait for.
+  void begin(void Function() expired, {bool first = false}) {
+    _deadline ??= Timer(Duration(seconds: first ? 20 : 60), () {
       end();
       expired();
     });
@@ -89,12 +90,22 @@ class ReconnectWindow {
     if (timedOut(event)) return background || _renewed;
     if (!active) return false;
     if (event['errorCode'] case final String code when code.isNotEmpty) {
-      return const {'device_offline', 'server_full', 'server_unavailable', 'relay_disabled'}.contains(code);
+      return const {
+        'device_offline',
+        'server_full',
+        'server_unavailable',
+        'relay_disabled',
+        'lan_unreachable',
+        'lan_no_answer',
+        // The host may still hold the session that just dropped.
+        'incoming_session',
+      }.contains(code);
     }
     return event['error'] == '设备不存在或已离线';
   }
 
   static const timeout = '网络中断，60 秒内未能恢复连接';
+  static const firstTimeout = '连接超时，请重试';
 }
 
 const _hostError = '被控端出错：';
@@ -110,9 +121,32 @@ String _hostFailure(String raw) {
   if (has('permission-screen')) return '被控端没有录屏权限，请在电脑上允许';
   if (has('encoder|编码')) return '被控端无法启动视频编码器';
   if (has('capture|采集|desktop|display|output|0x[0-9a-f]{8}')) return '被控端无法采集屏幕画面';
-  if (has('直连或中继')) return '没有找到可用的直连或中继路径';
+  if (has('直连或中继')) return '无法建立连接，请更换网络后重试';
   return RegExp(r'[\u4e00-\u9fff]').hasMatch(raw) ? '$_hostError$raw' : '被控端出错，连接已断开';
 }
+
+/// [connectionMessage] in the language of the interface.
+String connectionText(S s, String detail) =>
+    s.reason(connectionMessage(detail)) ?? s.remoteFailed;
+
+/// What a failed or ended session shows: what happened, then why or what to do.
+({String title, String? reason}) connectionFailure(
+  S s, {
+  required String device,
+  required bool connected,
+  required bool ended,
+  String? error,
+}) {
+  final reason = error == null ? null : connectionText(s, error);
+  if (ended && reason == null) return (title: s.remoteEnded, reason: null);
+  return (
+    title: connected ? s.connectionLost : s.cannotConnectTo(device),
+    reason: reason == s.remoteFailed ? null : reason,
+  );
+}
+
+/// Connecting again cannot help until the user signs in.
+bool signInExpired(String? error) => error?.contains('账号登录已失效') ?? false;
 
 String connectionMessage(String detail) {
   if (detail.startsWith(_hostError)) {
@@ -122,18 +156,21 @@ String connectionMessage(String detail) {
     return '被控端没有可用的桌面，请先在电脑上登录';
   }
   if (detail.contains('TURN 中转')) return '服务器没有开启中转，请关闭“优先使用中转线路”后重试';
-  if (detail.contains('账号登录已失效')) return '登录已失效，请重新登录';
+  if (signInExpired(detail)) return '登录已失效，请重新登录';
   if (detail.contains('证书')) return '无法验证服务器证书，请检查服务器地址和系统时间';
+  if (detail == '设备不存在或已离线') return '设备不在线，请确认它已开机并打开 OpenRemote';
+  if (detail == '被控端拒绝连接或确认超时') return '对方未同意连接';
+  if (detail == '连接已结束或等待超时') return ReconnectWindow.firstTimeout;
+  if (detail.contains('直连或中继路径')) return '无法建立连接，请更换网络后重试';
   if (detail.contains('传入会话')) return '其他设备正在控制这台电脑';
   if (detail.contains('服务器连接数已满')) return '服务器连接数已满，请稍后再试';
   if (detail.contains('服务器暂时不可用')) return '服务器暂时不可用，请稍后再试';
-  if (detail.contains('no such host')) return '无法解析服务器地址，请检查网络连接';
   if (RegExp(r'[a-zA-Z]{4,}').hasMatch(detail) &&
       (!RegExp(r'[\u4e00-\u9fff]').hasMatch(detail) ||
           detail.contains('WebSocket') ||
           detail.contains('dial tcp') ||
           detail.contains('context deadline'))) {
-    return '连接失败，请检查网络和服务器地址';
+    return '无法连接服务器，请检查网络和服务器地址';
   }
   return detail;
 }
@@ -142,11 +179,11 @@ Future<void> showConnectionDetail(BuildContext context, String detail) =>
     showOUDialog<void>(
       context,
       builder: (ctx) => ORDialog(
-        title: '连接详情',
+        title: S.of(ctx).connectionDetailTitle,
         width: 420,
         actions: [
           ORButton(
-            label: '关闭',
+            label: S.of(ctx).close,
             variant: ORButtonVariant.primary,
             onPressed: () => Navigator.pop(ctx),
           ),

@@ -34,6 +34,22 @@ enum RemoteCodecs {
     if let session { VTCompressionSessionInvalidate(session) }
     return status == noErr && session != nil
   }
+  /// The CPU encoder that macOS ships for H.264.
+  static let canEncodeH264Software =
+    (try? VideoEncoder(codec: "h264", width: 640, height: 480, fps: 30, bitrate: 2_000_000, software: true,
+                       output: { _ in true })) != nil
+
+  /// What a user may pick, as "codec:backend", best first.
+  static var encoders: [String] {
+    (canEncodeHEVC ? ["h265:videotoolbox"] : []) + (canEncodeH264 ? ["h264:videotoolbox"] : [])
+      + (canEncodeH264Software ? ["h264:software"] : [])
+  }
+  static var decoders: [String] {
+    // VideoToolbox decodes both on the CPU as well.
+    (canDecodeHEVC ? ["h265:hardware", "h265:software"] : [])
+      + (VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) ? ["h264:hardware"] : []) + ["h264:software"]
+      + (AV1VideoDecoder.supported ? ["av1:hardware"] : [])
+  }
   static var canDecodeHEVC: Bool { VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) }
 
   static func argument(hevc: Bool) -> String {
@@ -76,7 +92,8 @@ final class VideoEncoder {
   let hevc: Bool
 
   /// [codec] is the exact profile negotiated for the session.
-  init(codec: String, width: Int, height: Int, fps: Int, bitrate: Int, requireHardware: Bool = false, output: @escaping (Data) -> Bool) throws {
+  init(codec: String, width: Int, height: Int, fps: Int, bitrate: Int, requireHardware: Bool = false,
+       software: Bool = false, output: @escaping (Data) -> Bool) throws {
     self.output = output
     self.fps = Int32(fps)
     self.width = width
@@ -101,16 +118,20 @@ final class VideoEncoder {
         (false, kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel, "H.264 · VideoToolbox"),
       ]
     if normalAt4K60 || (highRateUHD && !hdr) { attempts.reverse() }
+    // On the CPU, High holds back about 13 frames (220 ms at 60 fps), and
+    // Constrained Baseline is refused.
+    if software && !hevc { attempts = [(false, kVTProfileLevel_H264_Baseline_AutoLevel, "H.264 · VideoToolbox")] }
     var lastStatus: OSStatus = -1
     for attempt in attempts {
       guard let made = Self.makeSession(
         codec: hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
         width: width, height: height, fps: fps, bitrate: bitrate, lowLatency: attempt.lowLatency,
         profile: attempt.profile, hdr: hdr, requireHardware: requireHardware || hdr || highRateUHD,
+        software: software && !hevc,
         status: &lastStatus)
       else { continue }
       session = made
-      name = attempt.label + (requireHardware ? " (GPU)" : "")
+      name = attempt.label + (requireHardware ? " (GPU)" : software && !hevc ? " · CPU" : "")
       return
     }
     throw RemoteMediaError.encoder(lastStatus)
@@ -118,10 +139,10 @@ final class VideoEncoder {
 
   private static func makeSession(
     codec: CMVideoCodecType, width: Int, height: Int, fps: Int, bitrate: Int, lowLatency: Bool, profile: CFString,
-    hdr: Bool, requireHardware: Bool, status failure: inout OSStatus
+    hdr: Bool, requireHardware: Bool, software: Bool, status failure: inout OSStatus
   ) -> VTCompressionSession? {
     var specification: [String: Any] = [
-      kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true
+      kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: !software
     ]
     if requireHardware { specification[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String] = true }
     // strategy: H6
@@ -154,7 +175,7 @@ final class VideoEncoder {
       properties[kVTCompressionPropertyKey_YCbCrMatrix as String] = kCMFormatDescriptionYCbCrMatrix_ITU_R_2020
     }
     var result = VTSessionSetProperties(encoder, propertyDictionary: properties as CFDictionary)
-    if result == noErr, codec == kCMVideoCodecType_H264, profile != kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel {
+    if result == noErr, codec == kCMVideoCodecType_H264, !software, profile != kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel {
       // CABAC: ~10% fewer bits than Baseline's CAVLC. Optional.
       VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_H264EntropyMode, value: kVTH264EntropyMode_CABAC)
     }

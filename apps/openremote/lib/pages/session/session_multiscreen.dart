@@ -11,6 +11,7 @@ import 'package:openremote_native/openremote_native.dart';
 
 import 'desktop_layout.dart';
 import 'session_ipc_protocol.dart';
+import '../../strings.dart';
 
 enum MultiScreenMode { single, split, merged }
 
@@ -378,7 +379,7 @@ class SessionMultiScreen extends ChangeNotifier {
           'epoch': epoch,
           'titles': {
             for (final t in tiles)
-              '${t.slot}': labels[t.id] ?? '屏幕 ${t.slot + 1}',
+              '${t.slot}': labels[t.id] ?? S.ofSystem.screenNumber(t.slot + 1),
           },
           'numbers': {
             for (final t in tiles) '${t.slot}': layout.ids.indexOf(t.id) + 1,

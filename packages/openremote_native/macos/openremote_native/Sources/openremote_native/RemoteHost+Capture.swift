@@ -73,6 +73,7 @@ extension RemoteHostSession {
     bitrate = (event["bitrate"] as? NSNumber)?.intValue ?? 2_000_000
     captureAudio = event["audio"] as? Bool == true
     self.codec = codec
+    encoderBackend = event["backend"] as? String ?? ""
     captureDeferredUntilUnlock = false
     contentQuery?.cancel()
     contentQuery = nil
@@ -286,11 +287,12 @@ extension RemoteHostSession {
     let writer = self.writer
     let content = initialContent
     let format = self.format, bitrate = self.bitrate, audio = captureAudio, codec = self.codec, display = selectedDisplay
+    let software = encoderBackend == "software"
     Task { @MainActor [weak self] in
       guard self?.streamer === capture, self?.closed == false else { return }
       do {
         try await capture.start(
-          codec: codec, audio: audio, limitWidth: format.limitWidth, limitHeight: format.limitHeight, fps: format.fps,
+          codec: codec, software: software, audio: audio, limitWidth: format.limitWidth, limitHeight: format.limitHeight, fps: format.fps,
           bitrate: bitrate, display: display, holdVideo: holdVideo, initialContent: content,
           video: { writer.send(RemoteFrame.video, $0) }, sound: { writer.send(RemoteFrame.audio, $0) },
           reportFrameAverages: { capture, encode, presentFps, attempts, drops in
@@ -344,13 +346,13 @@ extension RemoteHostSession {
     return state
   }
 
-  func prepareCodec(id: String, codec: String, bitrate: Int?) {
+  func prepareCodec(id: String, codec: String, backend: String, bitrate: Int?) {
     guard ["h265", "h264", "h265-hdr"].contains(codec), !displayOperation, !formatOperation else {
       writer.sendJSON(["kind": "codec-prepare-failed", "id": id, "codec": codec])
       return
     }
     if let bitrate, (300_000...ScreenStreamer.maximumBitrate).contains(bitrate) { self.bitrate = bitrate }
-    codecChange = (id, codec)
+    codecChange = (id, codec, backend)
     guard !stoppingForCodec else { return }
     if let old = streamer {
       streamer = nil
@@ -369,6 +371,7 @@ extension RemoteHostSession {
   func startCodecChange() {
     guard let change = codecChange else { return }
     codec = change.codec
+    encoderBackend = change.backend
     capture { [weak self] capture in
       guard let self, self.codecChange?.id == change.id else { return }
       self.writer.sendJSON([

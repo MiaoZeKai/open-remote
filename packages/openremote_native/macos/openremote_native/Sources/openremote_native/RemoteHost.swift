@@ -75,7 +75,7 @@ final class RemoteHostSession {
   var unlockAvailable = false
   var prepareEvent: [String: Any]?
   var stoppingForCodec = false
-  var codecChange: (id: String, codec: String)?
+  var codecChange: (id: String, codec: String, backend: String)?
   var displayOperation = false
   var formatOperation = false
   var displayChangeTask: Task<Void, Never>?
@@ -107,6 +107,8 @@ final class RemoteHostSession {
 
   /// Codec of the current capture attempt ("h265" or "h264").
   var codec = "h264"
+  /// Encoder picked by hand for it; empty is automatic.
+  var encoderBackend = ""
   var originalPrimary: CGDirectDisplayID?
   var modeDisplay: CGDirectDisplayID = 0
 
@@ -321,7 +323,7 @@ final class RemoteHostSession {
       changeFormat(event)
     case "video-codec-prepare":
       if let id = event["id"] as? String, let codec = event["codec"] as? String {
-        prepareCodec(id: id, codec: codec, bitrate: (event["bitrate"] as? NSNumber)?.intValue)
+        prepareCodec(id: id, codec: codec, backend: event["backend"] as? String ?? "", bitrate: (event["bitrate"] as? NSNumber)?.intValue)
       }
     case "video-codec-active":
       codecChange = nil
@@ -499,7 +501,7 @@ final class RemoteHostSession {
 
   /// The user's answer to the pending request: "control", "view" or "deny".
   /// Control without the Accessibility permission becomes view only.
-  func answer(_ mode: String) -> String {
+  func answer(_ mode: String, videoEncoder: String = "") -> String {
     guard !closed, awaitingAnswer else { return "deny" }
     awaitingAnswer = false
     var granted = secondDisplay != nil ? (mode == "second-display" ? mode : "deny") : mode
@@ -519,6 +521,7 @@ final class RemoteHostSession {
     writer.sendJSON([
       "mode": granted, "audio": granted != "deny" && secondDisplay == nil, "clipboard": clipboardAllowed, "clipboardV2": clipboardAllowed,
       "microphone": microphoneAllowed, "fileDirectory": "",
+      "encoders": RemoteCodecs.encoders, "videoEncoder": videoEncoder,
     ])
     if accepted && secondDisplay == nil {
       // Overlap ScreenCaptureKit enumeration with offer/answer. Only reuse a

@@ -500,13 +500,13 @@ bool GpuNv12::Prepare(ID3D11Texture2D* bgra, int width, int height) {
 // MARK: - Video encoder
 
 VideoEncoder::VideoEncoder(int width, int height, int fps, int bitrate, bool hardware, Send send, ID3D11Device* device,
-                           bool hevc, bool av1, uint8_t color, FILE* log)
+                           bool hevc, bool av1, uint8_t color, FILE* log, EncoderBackend preferred)
     : width_(width), height_(height), fps_(fps), hevc_(hevc), av1_(av1), color_(color), encoder_log_(log), send_(std::move(send)) {
   gpu_info_ = QueryGpuAdapterInfo(device);
   hardware_device_ = device;
   bitrate_ = bitrate;
   backend_chain_ = PlanEncoderBackends(GpuVendorFromId(gpu_info_.vendor_id), hevc_, av1_, color_,
-                                       hardware, device != nullptr);
+                                       hardware, device != nullptr, preferred);
   fallback_history_.Reset(backend_chain_.empty() ? EncoderBackend::Unknown : backend_chain_.front());
   OpenFromChain(0, bitrate, device);
 }
@@ -1588,6 +1588,21 @@ bool CanEncodeH264() {
   return hardware;
 }
 
+namespace {
+bool ListsMftEncoder(const GUID& subtype) {
+  MFT_REGISTER_TYPE_INFO output{MFMediaType_Video, subtype};
+  IMFActivate** list = nullptr;
+  UINT32 count = 0;
+  if (FAILED(::MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, nullptr,
+                         &output, &list, &count))) {
+    return false;
+  }
+  for (UINT32 i = 0; i < count; ++i) list[i]->Release();
+  ::CoTaskMemFree(list);
+  return count > 0;
+}
+}  // namespace
+
 bool ListsGpuEncoder(bool hevc) {
   static std::mutex cache_mutex;
   static std::optional<bool> cached_h264;
@@ -1601,15 +1616,7 @@ bool ListsGpuEncoder(bool hevc) {
   std::thread([&listed, hevc] {
     media_internal::Foundation foundation;
     if (!foundation.ok()) return;
-    MFT_REGISTER_TYPE_INFO output{MFMediaType_Video, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264};
-    IMFActivate** list = nullptr;
-    UINT32 count = 0;
-    if (SUCCEEDED(::MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, nullptr,
-                              &output, &list, &count))) {
-      for (UINT32 i = 0; i < count; ++i) list[i]->Release();
-      ::CoTaskMemFree(list);
-      listed = count > 0;
-    }
+    listed = ListsMftEncoder(hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264);
     if (!listed) {
       const auto gpu = QueryGpuAdapterInfo();
       const auto chain = media_internal::PlanEncoderBackends(
@@ -1641,6 +1648,38 @@ bool CanEncodeHevc() {
 }
 
 void NoteDeskHevc(bool supported) { g_desk_hevc = supported; }
+
+std::vector<std::string> ListEncoders(bool hevc) {
+  using media_internal::EncoderBackend;
+  // The drivers do not change while the app runs. H.265 can appear later
+  // (see CanEncodeHevc), so it is only filtered here.
+  static const std::vector<std::string> all = [] {
+    std::vector<std::string> found;
+    std::thread([&found] {
+      media_internal::Foundation foundation;
+      const auto vendor = media_internal::GpuVendorFromId(QueryGpuAdapterInfo().vendor_id);
+      for (const bool h265 : {true, false}) {
+        for (const auto backend : media_internal::SelectableBackends(vendor, h265)) {
+          const bool present =
+              backend == EncoderBackend::Software ||
+              (backend == EncoderBackend::Mft
+                   ? foundation.ok() && ListsMftEncoder(h265 ? MFVideoFormat_HEVC : MFVideoFormat_H264)
+                   : media_internal::DirectRuntimePresent(backend));
+          if (present) {
+            found.push_back(std::string(h265 ? "h265:" : "h264:") + media_internal::EncoderBackendName(backend));
+          }
+        }
+      }
+    }).join();
+    return found;
+  }();
+  std::vector<std::string> list;
+  for (const auto& item : all) {
+    if (hevc || item.rfind("h265:", 0) != 0) list.push_back(item);
+  }
+  if (CanEncodeAv1()) list.push_back("av1:mft");
+  return list;
+}
 
 bool CanEncodeHevcColor(uint8_t color) {
   static std::mutex cache_mutex;

@@ -55,12 +55,16 @@ func IsLoopback(host string) bool {
 }
 
 // isLocalNetwork accepts a self-hosted server on the LAN without TLS: a
-// private or link-local address, or a .local (mDNS) name.
+// private or link-local address, one of Tailscale's 100.64.0.0/10 addresses,
+// or a .local (mDNS) name.
 func isLocalNetwork(host string) bool {
 	if strings.HasSuffix(strings.ToLower(strings.TrimSuffix(host, ".")), ".local") {
 		return true
 	}
 	ip := net.ParseIP(host)
+	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1]&0xc0 == 64 {
+		return true
+	}
 	return ip != nil && (ip.IsPrivate() || ip.IsLinkLocalUnicast())
 }
 

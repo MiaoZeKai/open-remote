@@ -91,7 +91,7 @@ class _AddFavoriteSheetState extends State<_AddFavoriteSheet> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = e.message ?? s.operationFailed;
+        _error = s.reason(e.message) ?? s.operationFailed;
       });
       if (_scroll.hasClients) _scroll.jumpTo(0);
     }

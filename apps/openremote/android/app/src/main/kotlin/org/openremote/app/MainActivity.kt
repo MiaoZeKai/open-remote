@@ -57,6 +57,7 @@ class MainActivity : FlutterActivity() {
     private var orientationBeforeSession: Int? = null
     private var sessionLandscape: Boolean? = null
     private var sessionResumed = false
+    private lateinit var gamepads: Gamepads
     private var watchesNaturalAxis = false
     private var rotationListener: OrientationEventListener? = null
     private var lastDisplayRotation: Int = -1
@@ -131,6 +132,7 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        gamepads = Gamepads(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "openremote/gamepad"))
         sessionChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "openremote/session_window")
         sessionChannel.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -333,6 +335,13 @@ class MainActivity : FlutterActivity() {
         rotationListener?.enable()
     }
 
+    // Before Flutter: a controller's B button would otherwise go back.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        (::gamepads.isInitialized && gamepads.onKey(event)) || super.dispatchKeyEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+        (::gamepads.isInitialized && gamepads.onMotion(event)) || super.dispatchGenericMotionEvent(event)
+
     override fun onResume() {
         super.onResume()
         if (sessionLandscape == null) restoreDefaultOrientation()
@@ -367,6 +376,7 @@ class MainActivity : FlutterActivity() {
         }
         OpenRemoteKeyboardAccessibilityService.activeForwarder = null
         applyPointerCaptureToView(false)
+        if (::gamepads.isInitialized) gamepads.releaseAll()
         super.onPause()
     }
 

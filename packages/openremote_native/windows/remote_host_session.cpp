@@ -34,6 +34,7 @@
 #include "remote_json.h"
 #include "remote_media.h"
 #include "remote_session.h"
+#include "virtual_gamepad.h"
 
 namespace openremote_native {
 
@@ -309,6 +310,10 @@ std::shared_ptr<DeskLink> OpenDesk(std::weak_ptr<PipeWriter> writer, bool contro
 }
 }  // namespace
 
+std::vector<std::string> HostEncoders() {
+  return ListEncoders(CanEncodeHevc() || (ServiceRunning() && ListsGpuEncoder(true)));
+}
+
 bool HostSession::Start(const std::string& server, const std::string& token, const std::string& device,
                         const std::string& name, const EncodableMap* second_display) {
   if (second_display) second_display_ = *second_display;
@@ -326,6 +331,7 @@ bool HostSession::Start(const std::string& server, const std::string& token, con
   const bool helper = ServiceRunning();
   const bool h264 = CanEncodeH264() || (helper && ListsGpuEncoder(false));
   const bool hevc = CanEncodeHevc() || (helper && ListsGpuEncoder(true));
+  if (!second_display) encoders_ = ListEncoders(hevc);
   const std::wstring capabilities = h264 ? L" -h264-hardware" : L"";
   if (!Spawn(L"agent -server \"" + Wide(server) + L"\" -account -prepare-video -multiscreen -window-remote" + capabilities +
              (second_display ? L"" : L" -resident") + L" -codecs " + CodecsArgument(hevc, CanEncodeAv1()) +
@@ -382,7 +388,16 @@ bool AgentGpuHigh(DWORD pid) {
 void HostSession::StartReader() {
   std::weak_ptr<HostSession> weak = shared_from_this();
   HANDLE output = process_.output;
-  std::thread([weak, output, lane = lane_, wc = window_capture_] { ReadLoop(weak, output, lane, wc); }).detach();
+  if (second_display_.empty()) {
+    gamepad_ = std::make_shared<GamepadLane>(
+        [writer = std::weak_ptr<PipeWriter>(writer_)](const EncodableMap& message) {
+          if (auto w = writer.lock()) w->FrameJson(message);
+        },
+        [](std::function<void(const char*)> done) { channel_internal::InstallGamepadDriver(std::move(done)); });
+  }
+  std::thread([weak, output, lane = lane_, pad = gamepad_, wc = window_capture_] {
+    ReadLoop(weak, output, lane, pad, wc);
+  }).detach();
   if (!second_display_.empty()) return;
   std::thread([weak, pid = ::GetProcessId(process_.process)] {
     while (!weak.expired()) {
@@ -429,6 +444,7 @@ std::string HostSession::Answer(const EncodableMap& args) {
   awaiting_ = false;
   if (json::Field(args, "privacy")) privacy_default_ = json::Bool(args, "privacy");
   if (json::Field(args, "lockOnEnd")) lock_default_ = json::Bool(args, "lockOnEnd");
+  video_encoder_ = json::Str(args, "videoEncoder");
   const bool display = !second_display_.empty();
   const bool allowed = display ? mode == "second-display" : mode == "control" || mode == "view";
   const std::string granted = allowed ? mode : "deny";
@@ -462,13 +478,17 @@ std::string HostSession::Answer(const EncodableMap& args) {
 }
 
 void HostSession::SendApproval(const std::string& granted) {
+  flutter::EncodableList encoders(encoders_.begin(), encoders_.end());
   // System sound (WASAPI loopback → Opus) with any granted session.
   writer_->FrameJson({{V("mode"), EncodableValue(granted)},
                       {V("audio"), EncodableValue(granted != "deny" && second_display_.empty())},
                       {V("microphone"), EncodableValue(microphone_allowed_)},
+                      {V("gamepad"), EncodableValue(granted == "control" && gamepad_ != nullptr)},
                       {V("clipboard"), EncodableValue(clipboard_allowed_)},
                       {V("clipboardV2"), EncodableValue(clipboard_allowed_)},
                       {V("multiScreen"), EncodableValue(multiscreen_enabled_)},
+                      {V("encoders"), EncodableValue(encoders)},
+                      {V("videoEncoder"), EncodableValue(video_encoder_)},
                       {V("fileDirectory"), V("")}});
 }
 
@@ -497,6 +517,7 @@ void HostSession::Stop(bool exiting) {
 }
 
 void HostSession::ReadLoop(std::weak_ptr<HostSession> weak, HANDLE output, std::shared_ptr<InputLane> lane,
+                           std::shared_ptr<GamepadLane> gamepad,
                            std::shared_ptr<WindowCaptureManager> window_capture) {
   std::string pending;
   char chunk[16384];
@@ -553,6 +574,10 @@ void HostSession::ReadLoop(std::weak_ptr<HostSession> weak, HANDLE output, std::
           }
           continue;
         }
+      }
+      if (kind.rfind("gamepad-", 0) == 0) {
+        if (gamepad) gamepad->Post(std::move(*event));
+        continue;
       }
       if (kind == "microphone-packet") {
         if (microphone_tasks->fetch_add(1) >= 7) {
@@ -884,6 +909,7 @@ void HostSession::StartPreparedCapture() {
   const auto id = json::Str(event, "id");
   format_.hevc = codec == "h265" || codec == "h265-444" || codec == "h265-hdr";
   format_.av1 = codec == "av1";
+  format_.encoder = json::Str(event, "backend");
   format_.color = codec == "h265-444" ? 1 : codec == "h265-hdr" ? 2 : 0;
   std::weak_ptr<HostSession> weak = shared_from_this();
   Capture(
@@ -1565,6 +1591,7 @@ void HostSession::Finish(const std::string& error) {
     }
     closed_ = true;
     StopMicrophone();
+    if (gamepad_) gamepad_->Stop();
     StopCursorStream();
     if (!error.empty()) {
       RemoteLog(("finish: " + error).c_str());
@@ -1617,6 +1644,7 @@ void HostSession::Finish(const std::string& error) {
     // Local stop and remote disconnect can arrive in either order.
     if (cleaning_displays_ || !output_parked_) return;
     auto next = std::make_shared<HostSession>(sink_, privacy_default_, lock_default_);
+    next->encoders_ = encoders_;
     next->replace = replace;
     next->process_ = process_;
     process_ = {};

@@ -67,6 +67,9 @@ final class RemoteChannel {
       files.removeValue(forKey: id)?.stop()
       result(nil)
 
+    case "videoCapabilities":
+      result(["encoders": [String](), "decoders": RemoteCodecs.decoders])
+
     case "viewerStart":
       let target = args["target"] as? String ?? ""
       let assistTarget = args["assistTarget"] as? String ?? ""
@@ -147,7 +150,7 @@ final class RemoteChannel {
       viewers[id]?.setMuted(args["muted"] as? Bool == true)
       result(nil)
     case "viewerStop":
-      viewers[id]?.stop()
+      if args["keepPicture"] as? Bool == true { viewers[id]?.disconnect() } else { viewers[id]?.stop() }
       result(nil)
 
     default:

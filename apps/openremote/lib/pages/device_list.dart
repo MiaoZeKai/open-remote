@@ -66,9 +66,10 @@ class DeviceListPage extends StatelessWidget {
                         platform: d.platform,
                         trailing: g.controlling(d) || d.beingControlled
                             ? const DeviceConnectionBadge(count: 1)
-                            : g.showLanBadge(d.id)
-                            ? const LanBadge()
-                            : null,
+                            : switch (g.lanMark(s, d.id)) {
+                                final mark? => LanBadge(mark),
+                                null => null,
+                              },
                         presence: d.controlPresence,
                         statusLabel: d.controlPresence == ORPresence.busy ? s.busy : s.online,
                         wallpaperSeed: d.seed,
@@ -222,7 +223,8 @@ class DeviceListPage extends StatelessWidget {
   }
 }
 
-/// Device refresh can be retried in place or directed at a different server.
+/// One line while the server is unreachable, since paired devices still work.
+/// Tapping it explains the failure and offers a different server.
 class DeviceSyncNotice extends StatelessWidget {
   const DeviceSyncNotice({super.key, required this.failure});
 
@@ -232,29 +234,90 @@ class DeviceSyncNotice extends StatelessWidget {
   Widget build(BuildContext context) {
     final g = AppScope.of(context);
     final s = S.of(context);
-    final serverProblem = isServerConnectionFailure(failure);
-    return ORInfoBanner(
-      title: s.syncFailed,
-      message: serverProblem ? describeFailure(s, failure) : failure.message,
-      icon: ORDeviceCenterIcons.cloudOff,
-      action: Wrap(
-        spacing: ORSpace.sm,
-        runSpacing: ORSpace.xs,
+    if (!isServerConnectionFailure(failure)) {
+      return ORInfoBanner(
+        title: s.syncFailed,
+        message: s.reason(failure.message),
+        icon: ORDeviceCenterIcons.cloudOff,
+        action: ORButton(
+          label: s.refresh,
+          variant: ORButtonVariant.ghost,
+          size: ORButtonSize.small,
+          onPressed: g.refreshDevices,
+        ),
+      );
+    }
+    final c = context.or.colors;
+    final label = g.supportsLan && g.lan.paired.isNotEmpty
+        ? s.serverOfflinePaired
+        : s.serverOffline;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: c.surfaceMuted,
+        borderRadius: BorderRadius.circular(ORRadius.lg),
+      ),
+      child: Row(
         children: [
+          Expanded(
+            child: ORPressable(
+              semanticLabel: label,
+              onTap: () => _showDetails(context, g),
+              builder: (context, _) => Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  ORSpace.md,
+                  ORSpace.md,
+                  ORSpace.xs,
+                  ORSpace.md,
+                ),
+                child: Row(
+                  children: [
+                    Icon(ORDeviceCenterIcons.cloudOff, color: c.textSecondary, size: 18),
+                    const SizedBox(width: ORSpace.sm),
+                    Expanded(child: Text(label, style: context.or.text.label)),
+                  ],
+                ),
+              ),
+            ),
+          ),
           ORButton(
-            label: s.refresh,
+            label: s.retry,
             variant: ORButtonVariant.ghost,
             size: ORButtonSize.small,
             onPressed: g.refreshDevices,
           ),
-          if (serverProblem && !g.serverLocked)
+          const SizedBox(width: ORSpace.xs),
+        ],
+      ),
+    );
+  }
+
+  void _showDetails(BuildContext context, AppState g) {
+    final s = S.of(context);
+    showOUDialog<void>(
+      context,
+      builder: (ctx) => ORDialog(
+        title: s.syncFailed,
+        width: 420,
+        closeTooltip: s.close,
+        actions: [
+          if (!g.serverLocked)
             ORButton(
               label: s.reconfigureServer,
               variant: ORButtonVariant.secondary,
-              size: ORButtonSize.small,
-              onPressed: () => editServer(context),
+              onPressed: () {
+                Navigator.pop(ctx);
+                if (context.mounted) editServer(context);
+              },
             ),
+          ORButton(
+            label: s.retry,
+            onPressed: () {
+              Navigator.pop(ctx);
+              g.refreshDevices();
+            },
+          ),
         ],
+        child: Text(describeFailure(s, failure), style: ctx.or.text.body),
       ),
     );
   }

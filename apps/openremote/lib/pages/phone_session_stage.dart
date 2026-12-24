@@ -439,7 +439,7 @@ extension _SessionStage on _PhoneSessionPageState {
                         } else if (_twoFingerGesture ==
                             _TwoFingerGesture.scroll) {
                           final delta = d.localFocalPoint - _lastFocal;
-                          const scrollGain = 3.5;
+                          const scrollGain = 7.0;
                           _sendWheel(
                             (-delta.dx * scrollGain).round(),
                             (-delta.dy * scrollGain).round(),
@@ -532,7 +532,8 @@ extension _SessionStage on _PhoneSessionPageState {
                   left: leftOverlay,
                   top: topOverlay,
                   right: rightOverlay,
-                  child: _phase == RemotePhase.switching && !_connectionCovered
+                  child: _phase == RemotePhase.switching && !_connectionCovered &&
+                          (_switchingToControl || !_firstConnection)
                       ? (_switchingToControl
                             ? ReconnectOverlay(
                                 key: const ValueKey(
@@ -568,7 +569,8 @@ extension _SessionStage on _PhoneSessionPageState {
                                 error: _error,
                                 detail: _recovery.detail,
                                 notice: _connectionCovered && notice?.opening != true ? notice : null,
-                                reconnecting: _videoSize != null || widget.connection.generation > 0,
+                                reconnecting: _connectedOnce || widget.connection.generation > 0,
+                                connected: _connectedOnce,
                                 diagnosticsLabel: _diagnostics == null && _phase != RemotePhase.failed
                                     ? null
                                     : _copyDiagnosticsLabel,
@@ -840,7 +842,6 @@ extension _SessionStage on _PhoneSessionPageState {
   Widget _remotePicture(Rect screen, {required bool showLocalCursor}) {
     final picture = _held?.viewer ?? _viewer;
     final hdr = _held?.hdr ?? _showHDR;
-    final snapshot = _phase == RemotePhase.switching ? _backgroundFrame : null;
     final mobileWindowTex = _remoteWindows.activeMobileTextureId;
     return Stack(
       clipBehavior: Clip.none,
@@ -853,7 +854,6 @@ extension _SessionStage on _PhoneSessionPageState {
                 _live &&
                     !_connectionCovered &&
                     (mobileWindowTex != null ||
-                        snapshot != null ||
                         (picture != null &&
                             (_held != null || _videoSize != null)))
                 ? Stack(
@@ -864,8 +864,6 @@ extension _SessionStage on _PhoneSessionPageState {
                           textureId: mobileWindowTex,
                           filterQuality: FilterQuality.medium,
                         )
-                      else if (snapshot != null)
-                        RawImage(image: snapshot, fit: BoxFit.fill)
                       else if ((_held == null ? _multiScreen.merged : _held!.screens) case final layout?)
                         MultiScreenPicture(layout: layout, mainTexture: picture!.textureId)
                       else if (hdr && defaultTargetPlatform == TargetPlatform.iOS)

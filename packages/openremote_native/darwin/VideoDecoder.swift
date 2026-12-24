@@ -43,6 +43,33 @@ func unpackReceiveTiming(_ kind: UInt8, _ body: Data) -> (UInt8, Data, UInt64?) 
   return (kind == 8 ? 1 : 5, Data(body.dropFirst(8)), start > 0 ? start : nil)
 }
 
+/// Finds a decoder that gives no picture while video keeps arriving. Reports
+/// once until a picture decodes again. Short losses recover on a keyframe.
+struct DecodeFailureWatch {
+  private var since: UInt64?
+  private var last: UInt64 = 0
+  private var frames = 0
+  private var reported = false
+
+  mutating func observe(decoded: Bool, at now: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
+    defer { last = now }
+    if decoded {
+      since = nil
+      reported = false
+      return false
+    }
+    // A pause in the video, such as an app in the background, is not a failure.
+    if since == nil || now - last > 1_000_000_000 {
+      since = now
+      frames = 0
+    }
+    frames += 1
+    guard !reported, frames >= 10, let since, now - since >= 3_000_000_000 else { return false }
+    reported = true
+    return true
+  }
+}
+
 /// Decodes H.264 or H.265 Annex B access units into pixel buffers. The
 /// codec is read from the stream: H.265 keyframes carry a VPS. Call
 /// `decode` serially.
@@ -57,6 +84,10 @@ final class VideoDecoder {
   private var expectKeyframe = true
   private let colorCodec: String
   private let requireHardware: Bool
+  #if os(macOS)
+  /// The user's "software decoding" choice, for sessions opened from now on.
+  static var software = false
+  #endif
   /// Decode 8-bit 4:2:0 SDR to native NV12 so Metal performs exact BT.709
   /// conversion instead of VideoToolbox's biased NV12->32BGRA on Apple Silicon.
   var preferNativeNV12 = false
@@ -243,7 +274,8 @@ final class VideoDecoder {
     }
     var acceleration: [String: Any] = [:]
     #if os(macOS)
-    acceleration[kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String] = true
+    acceleration[kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String] =
+      requireHardware || !Self.software
     #endif
     if requireHardware {
       guard #available(macOS 10.9, iOS 17, *) else { return }

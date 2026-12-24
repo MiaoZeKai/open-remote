@@ -19,18 +19,20 @@ import (
 // Fence the previous decoder during native restart. Advanced color modes
 // also wait for the native presenter before reporting the new mode.
 type videoCodecChange struct {
-	request   hostio.QualityMessage
-	target    string
-	previous  string
-	received  bool
-	trial     int
-	ready     bool
-	picture   bool
-	ack       bool
-	restoring bool
-	failure   string
-	encoder   string
-	capture   string
+	request  hostio.QualityMessage
+	target   string
+	previous string
+	// Encoder backends: of the current trial, and of the picture before it.
+	backend, previousBackend string
+	received                 bool
+	trial                    int
+	ready                    bool
+	picture                  bool
+	ack                      bool
+	restoring                bool
+	failure                  string
+	encoder                  string
+	capture                  string
 }
 
 func (s *hostSession) sendCodecStateWithCode(kind, id, reason, code string) {
@@ -39,7 +41,7 @@ func (s *hostSession) sendCodecStateWithCode(kind, id, reason, code string) {
 		codec = change.previous
 	}
 	s.sendQuality(hostio.QualityMessage{Kind: kind, ID: id, Error: reason, ErrorCode: code, Codec: codec,
-		Preference: s.codecPreference, Codecs: s.codecOptions, Encoder: s.videoState.Encoder, Capture: s.videoState.Capture})
+		Preference: s.codecPreference, PreferredBackend: s.backendPreference, Codecs: s.codecOptions, Encoder: s.videoState.Encoder, Capture: s.videoState.Capture})
 }
 
 func (s *hostSession) sendCodecState(kind, id, reason string) {
@@ -59,6 +61,7 @@ func (s *hostSession) handleCodecRequest(request hostio.QualityMessage) {
 			}
 			change.received = true
 			s.videoCodec, s.video = change.target, s.videoTracks[change.target]
+			s.videoBackend = change.backend
 			s.refreshMultiScreen()
 			s.videoStarted = false
 			s.videoState.Encoder = change.encoder
@@ -82,7 +85,7 @@ func (s *hostSession) handleCodecRequest(request hostio.QualityMessage) {
 			s.finishCodecChange("codec-error", change.failure)
 		} else {
 			if !hostio.IsAdvancedColor(change.request.Preference) {
-				s.codecPreference = change.request.Preference
+				s.codecPreference, s.backendPreference = change.request.Preference, change.request.PreferredBackend
 			}
 			s.finishCodecChange("codec-applied", "")
 		}
@@ -94,22 +97,19 @@ func (s *hostSession) handleCodecRequest(request hostio.QualityMessage) {
 		return
 	}
 	if request.Preference == hostio.CodecNormalColor {
-		request.Preference = s.codecPreference
+		request.Preference, request.PreferredBackend = s.codecPreference, s.backendPreference
 	}
 	target := request.Preference
 	if target == hostio.CodecAuto {
-		target = hostio.CodecH264
-		if s.codecAvailable(hostio.CodecH265) {
-			target = hostio.CodecH265
-		}
+		target = s.automaticCodec()
 	}
 	if !s.codecAvailable(target) || hostio.IsColorCodec(target) && (s.color == nil || s.color.channel.ReadyState() != webrtc.DataChannelStateOpen) {
 		s.sendCodecState("codec-error", request.ID, "两端不支持此编码")
 		return
 	}
-	if target == s.videoCodec {
+	if target == s.videoCodec && s.requestedBackend(request, target) == s.videoBackend {
 		if !hostio.IsAdvancedColor(target) {
-			s.codecPreference = request.Preference
+			s.codecPreference, s.backendPreference = request.Preference, request.PreferredBackend
 		}
 		s.syncMultiScreenCodec()
 		s.syncWindowCodec()
@@ -125,7 +125,7 @@ func (s *hostSession) handleCodecRequest(request hostio.QualityMessage) {
 		}
 	}
 	s.pendingVideo = &request
-	s.codecChange = &videoCodecChange{request: request, target: target, previous: s.videoCodec}
+	s.codecChange = &videoCodecChange{request: request, target: target, previous: s.videoCodec, previousBackend: s.videoBackend}
 	s.inputState.generation.Add(1)
 	if s.windowRemote.mainPaused {
 		s.events.send(Event{Kind: "video-resume"})
@@ -152,9 +152,17 @@ func (change *videoCodecChange) nativeID() string {
 func (s *hostSession) beginCodecTrial() {
 	change := s.codecChange
 	change.trial++
+	switch {
+	case !change.restoring:
+		change.backend = s.requestedBackend(change.request, change.target)
+	case change.target == change.previous:
+		change.backend = change.previousBackend
+	default:
+		change.backend = s.regularBackend(change.target)
+	}
 	change.ready, change.picture, change.ack, change.received = false, false, false, false
 	s.resetCodecTimer()
-	event := Event{Kind: "video-codec-prepare", ID: change.nativeID(), Codec: change.target}
+	event := Event{Kind: "video-codec-prepare", ID: change.nativeID(), Codec: change.target, Backend: change.backend}
 	if !hostio.IsColorCodec(change.target) && (hostio.IsColorCodec(s.videoCodec) || hostio.IsColorCodec(change.previous)) {
 		event.Bitrate = s.rateBaseline
 	}
@@ -245,23 +253,54 @@ func (s *hostSession) failCodecChange(reason string) error {
 func (s *hostSession) regularColorTarget() string {
 	target := s.codecPreference
 	if target == hostio.CodecAuto || !s.codecAvailable(target) {
-		target = hostio.CodecH264
-		if s.codecAvailable(hostio.CodecH265) {
-			target = hostio.CodecH265
-		}
+		target = s.automaticCodec()
 	}
 	return target
+}
+
+// automaticCodec matches the choice selectVideoCodec makes at startup.
+func (s *hostSession) automaticCodec() string {
+	if s.hostCodec != "" && s.codecAvailable(s.hostCodec) {
+		return s.hostCodec
+	}
+	if s.codecAvailable(hostio.CodecH265) && !(s.softDecodeH265 && s.codecAvailable(hostio.CodecH264)) {
+		return hostio.CodecH265
+	}
+	return hostio.CodecH264
+}
+
+// backendFor resolves the encoder for codec: the viewer's request, then the
+// host owner's choice, then automatic (empty). Unlisted names are ignored.
+func (s *hostSession) backendFor(codec, requested string) string {
+	if requested != "" && slices.Contains(hostio.EncodersFor(s.encoders, codec), requested) {
+		return requested
+	}
+	if codec == s.hostCodec {
+		return s.hostBackend
+	}
+	return ""
+}
+
+func (s *hostSession) requestedBackend(request hostio.QualityMessage, codec string) string {
+	if codec != request.Preference {
+		return s.backendFor(codec, "")
+	}
+	return s.backendFor(codec, request.PreferredBackend)
+}
+
+func (s *hostSession) regularBackend(codec string) string {
+	return s.requestedBackend(hostio.QualityMessage{Preference: s.codecPreference, PreferredBackend: s.backendPreference}, codec)
 }
 
 func (s *hostSession) restoreRegularColor(reason string) {
 	if s.codecChange != nil || !hostio.IsAdvancedColor(s.videoCodec) {
 		return
 	}
-	request := hostio.QualityMessage{ID: "color-fallback", Preference: s.codecPreference}
+	request := hostio.QualityMessage{ID: "color-fallback", Preference: s.codecPreference, PreferredBackend: s.backendPreference}
 	target := s.regularColorTarget()
 	s.pendingVideo = &request
 	s.codecChange = &videoCodecChange{request: request, target: target, previous: hostio.CodecH264,
-		restoring: true, failure: reason}
+		previousBackend: s.regularBackend(hostio.CodecH264), restoring: true, failure: reason}
 	s.inputState.generation.Add(1)
 	s.beginCodecTrial()
 }

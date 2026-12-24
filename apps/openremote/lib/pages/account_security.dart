@@ -784,7 +784,7 @@ class _TwoFactorSignInDialogState extends State<TwoFactorSignInDialog> {
       if (e.code == 'http_423' ||
           expired ||
           (e.message?.contains('超时') ?? false)) {
-        Navigator.of(context).pop(e.message ?? s.twoFactorExpired);
+        Navigator.of(context).pop(s.reason(e.message) ?? s.twoFactorExpired);
         return;
       }
       setState(() {

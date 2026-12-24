@@ -1139,7 +1139,8 @@ void ScreenStreamer::Run(CaptureFormat format, std::function<bool(const uint8_t*
   std::vector<uint8_t> frame(static_cast<size_t>(width) * height * 3 / 2);
   auto make_encoder = [&](ID3D11Device* device) {
     return std::make_unique<VideoEncoder>(width, height, fps, bitrate_, true, counting_send, device, format.hevc,
-                                          format.av1, 0, log);
+                                          format.av1, 0, log,
+                                          media_internal::EncoderBackendFromName(format.encoder));
   };
 
   // The capture texture and encoder must use the same D3D device. WGC has

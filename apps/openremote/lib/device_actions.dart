@@ -29,7 +29,7 @@ Future<bool> showRenameDeviceDialog(BuildContext context, MockDevice device) asy
       } on ORClientFailure catch (e) {
         setState(() {
           busy = false;
-          error = e.message ?? s.operationFailed;
+          error = s.reason(e.message) ?? s.operationFailed;
         });
       }
     }
@@ -73,7 +73,7 @@ Future<bool> showDeleteDeviceDialog(BuildContext context, MockDevice device) asy
       } on ORClientFailure catch (e) {
         setState(() {
           busy = false;
-          error = e.message ?? s.operationFailed;
+          error = s.reason(e.message) ?? s.operationFailed;
         });
       }
     }

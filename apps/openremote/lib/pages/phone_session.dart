@@ -6,7 +6,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:ui' as ui show Image;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
@@ -19,6 +18,7 @@ import 'package:openremote_ui/openremote_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../awdl_notice.dart';
+import '../gamepad.dart';
 import '../keyboard.dart';
 import '../logging/environment.dart' show denied;
 import '../mobile_input.dart';
@@ -34,6 +34,7 @@ import 'session/session_multiscreen.dart';
 import 'session/virtual_display_editor.dart';
 
 import 'remote_screen.dart';
+import 'video_settings.dart';
 import '../ctl/session_control.dart';
 import 'session/assist_code_prompt.dart';
 import 'session/app_launcher.dart';
@@ -248,6 +249,7 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     _hostReconnectAttempt = _remote?.isAssist == false ? 0 : null;
     _recovery.detail = null;
     _manualReconnect = true;
+    _connectedOnce = false;
     unawaited(_retryViewer());
   }
   @override
@@ -396,11 +398,6 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   }
 
   RetainedPicture? _held;
-  Size? _retainedSize;
-  ui.Image? _backgroundFrame;
-  int _captureGeneration = 0;
-  Timer? _discardBackground;
-  bool _leavingForeground = false;
   bool _switchingToControl = false;
   bool _switchingWaitingApproval = false;
   bool _controlRefusedByHost = false;
@@ -408,33 +405,23 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   void _releasePicture() {
     _held?.release();
     _held = null;
-    _retainedSize = null;
-    _discardBackground?.cancel();
-    _captureGeneration++;
-    _backgroundFrame?.dispose();
-    _backgroundFrame = null;
   }
 
-  // A mobile surface may be reclaimed before the network callback arrives.
-  // Decode outside the global image cache and discard late results.
-  Future<void> _captureBackground(ORRemoteViewer viewer) async {
-    final generation = ++_captureGeneration;
-    try {
-      final frame = await viewer.screenshot();
-      if (!mounted || generation != _captureGeneration) return;
-      final image = await decodeImageFromList(frame.png);
-      if (!mounted || generation != _captureGeneration) {
-        image.dispose();
-        return;
-      }
-      setState(() {
-        _backgroundFrame?.dispose();
-        _backgroundFrame = image;
-      });
-    } on Exception {
-      // No readable SDR buffer. Keep using the registered native picture.
-    }
+  /// Keeps the last frame of [viewer] on screen until the next picture and
+  /// closes its connection. The frame stays in its own texture: a copied
+  /// still goes through another colour conversion and looks washed out.
+  Future<void> _holdPicture(ORRemoteViewer viewer) {
+    if (_held?.viewer != viewer) _held?.release();
+    _held = RetainedPicture(
+      viewer,
+      _videoSize!,
+      _showHDR,
+      colorTexture: _colorTextureId,
+      multiScreen: _multiScreen,
+    );
+    return viewer.stop(keepPicture: true);
   }
+
   String? _error;
   String? _assistProblem;
   bool _assistPromptOpen = false;
@@ -442,6 +429,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   late RemoteTarget? _remote = widget.remote;
   bool _showHDR = false;
   ({String id, String? color})? _codecRequest;
+  final _startupCodec = StartupVideoCodec();
+  final _decodeNotice = DecodeNotice();
   bool? _trueColorHardware;
   final _colorFeedback = ValueNotifier<({String color, String message})?>(null);
   int? _colorTextureId;
@@ -464,6 +453,9 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   final _peripherals = ValueNotifier(const MobilePeripheralsState());
   final _keyboardSettings = KeyboardSettings();
   final _mobileInput = MobileInputSettings();
+  late final _gamepad = GamepadController(
+    send: (command) => _viewer?.gamepad(command),
+  );
   late final _immersiveMouse = ImmersiveMouseController(
     settingEnabled: _mobileInput.immersiveMouse,
     forwardHardware: _m.forwardHardware,
@@ -490,6 +482,11 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
   bool _restartingViewer = false;
   final _recovery = ReconnectWindow();
   bool _manualReconnect = false;
+
+  /// This connection has shown a picture. Cleared by [reconnect].
+  bool _connectedOnce = false;
+  bool get _firstConnection =>
+      !_connectedOnce && widget.connection.generation == 0;
   bool _resumeRejoin = false;
   int? _hostReconnectAttempt;
   Timer? _hostReconnectTimer;
@@ -509,7 +506,10 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
       !_live || (_phase == RemotePhase.streaming && !_connectionCovered);
 
   bool get _recoveringPicture =>
-      _hasShownPicture && _phase == RemotePhase.switching && !_connectionCovered;
+      _hasShownPicture &&
+      (_switchingToControl || !_firstConnection) &&
+      _phase == RemotePhase.switching &&
+      !_connectionCovered;
 
   /// Whether the dock is on screen. It always floats over the picture, so
   /// showing or hiding it never moves the remote screen.
@@ -599,6 +599,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     unawaited(_keyboardSettings.load());
     unawaited(_mobileInput.load());
     unawaited(_refreshMobileInputs());
+    _panel.addListener(_syncGamepad);
+    if (_isMobileOS) unawaited(_gamepad.start());
     unawaited(_loadScreenRefreshRate());
     _displays.send = (command) {
       if (displayMutationKinds.contains(command['kind'])) {
@@ -897,6 +899,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
       overlayOpen: overlayOpen,
     );
 
+    _syncGamepad();
+
     final wantFullKeyboard =
         defaultTargetPlatform == TargetPlatform.android &&
         _mobileInput.fullKeyboardControl &&
@@ -921,6 +925,21 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
       _setIosHardwareKeyCapture(wantIosKeys);
     }
   }
+
+  /// The remote pad follows the phone's only while this session controls the
+  /// computer; on the test and mapping pages it stays still.
+  void _syncGamepad() => _gamepad.setSession(
+    allowed:
+        _canControl &&
+        _sessionReady &&
+        !_inPip &&
+        _appForeground &&
+        _m.forwardHardware,
+    suspended:
+        (_sidePanel || _bottomSheetOpen) &&
+        (_panel.value == _SessionPanel.gamepadTest ||
+            _panel.value == _SessionPanel.gamepadControls),
+  );
 
   void _scheduleMobileInputSync() {
     if (_mobileInputSyncScheduled) return;
@@ -1044,25 +1063,12 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     _appForeground = state == AppLifecycleState.resumed;
     _syncMobileInputState();
     if (state != AppLifecycleState.resumed) {
-      if (state == AppLifecycleState.inactive &&
-          _viewer != null && _videoSize != null &&
-          _phase == RemotePhase.streaming && !_leavingForeground) {
-        _leavingForeground = true;
-        _discardBackground?.cancel();
-        unawaited(_captureBackground(_viewer!));
-      }
       _releaseAllInput();
       if (state == AppLifecycleState.paused && (_micOn || _micChanging)) {
         unawaited(_setMicrophone(false));
       }
     } else {
-      _leavingForeground = false;
-      // Allow a queued network change to arrive just after resume.
-      _discardBackground?.cancel();
-      _discardBackground = Timer(const Duration(seconds: 2), () {
-        if (mounted && !_recovery.active && !_switchingToControl) _releasePicture();
-      });
-      if (_recovery.active || _resumeRejoin) _recovery.renew(_expireRecovery);
+      if (_recovery.active || _resumeRejoin) _recovery.renew(_expireRecovery, first: _firstConnection);
       if (_resumeRejoin) {
         _resumeRejoin = false;
         unawaited(_retryViewer());
@@ -1090,6 +1096,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     _setFullKeyboardNative(false);
     _setIosHardwareKeyCapture(false);
     _immersiveMouse.releaseAll();
+    _panel.removeListener(_syncGamepad);
+    _gamepad.dispose();
     _restoreOrientation();
     _setImmersive(false);
     unawaited(_setStatusBar(hidden: false));
@@ -1097,6 +1105,8 @@ class _PhoneSessionPageState extends State<PhoneSessionPage>
     _dismissHint?.call();
     _zoomIndicatorTimer?.cancel();
     _qualityRetry?.cancel();
+    _startupCodec.cancel();
+    _decodeNotice.dismiss();
     _qualityResponseTimeout?.cancel();
     _statsTracker.cancelAll();
     _releasePicture();

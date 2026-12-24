@@ -104,6 +104,11 @@ func (s *hostSession) auxiliaryCodec(supportsH265 bool) string {
 	if !supportsH265 {
 		return hostio.CodecH264
 	}
+	// Extra pictures use CPU-decoded H.265 only alongside a main picture the
+	// user switched to it.
+	if s.softDecodeH265 && s.videoCodec != hostio.CodecH265 {
+		return hostio.CodecH264
+	}
 	switch s.videoCodec {
 	case hostio.CodecH264:
 		return hostio.CodecH264
@@ -867,10 +872,24 @@ func (s *hostSession) handleQualityRequest(incoming peerQuality) {
 		if !s.connected {
 			return
 		}
+		// Privacy blocks the local keyboard and mouse, so a view-only peer gets
+		// the settings in effect instead of changing them.
+		if s.approved.Mode != sigproto.ModeControl {
+			if s.sessionState != nil {
+				state := *s.sessionState
+				state.ID = request.ID
+				s.sendQuality(state)
+			}
+			return
+		}
 		s.events.send(Event{Kind: "session-set", ID: request.ID, Session: request.Session})
 		return
 	}
 	if request.Kind == "set-mode" {
+		if s.approved.Mode != sigproto.ModeControl {
+			s.sendQuality(hostio.QualityMessage{Kind: "mode-error", ID: request.ID, Error: "仅查看模式不能切换分辨率"})
+			return
+		}
 		if !s.connected || s.modePending != "" || s.pendingVideo != nil || s.displayPending != nil || (s.pending != nil && !s.pendingAutomatic) || hostio.IsColorCodec(s.videoCodec) {
 			s.sendQuality(hostio.QualityMessage{Kind: "mode-error", ID: request.ID, Error: "另一项切换正在进行"})
 			return

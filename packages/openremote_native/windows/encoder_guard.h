@@ -63,6 +63,15 @@ inline const char* EncoderBackendName(EncoderBackend backend) {
   return "";
 }
 
+inline EncoderBackend EncoderBackendFromName(std::string_view name) {
+  for (const auto backend : {EncoderBackend::NvencSdk, EncoderBackend::Amf, EncoderBackend::FfmpegAmf,
+                             EncoderBackend::FfmpegNvenc, EncoderBackend::FfmpegQsv, EncoderBackend::Mft,
+                             EncoderBackend::Software}) {
+    if (name == EncoderBackendName(backend)) return backend;
+  }
+  return EncoderBackend::Unknown;
+}
+
 inline bool IsHardwareBackend(EncoderBackend backend) {
   return backend != EncoderBackend::Software && backend != EncoderBackend::Unknown;
 }
@@ -86,9 +95,23 @@ inline bool IsFfmpegBackend(EncoderBackend backend) {
          backend == EncoderBackend::FfmpegQsv;
 }
 
+// The encoders a user may pick by hand for H.264 or H.265 on this GPU. NVENC and
+// Quick Sync through FFmpeg have not run on real cards: never automatic.
+inline std::vector<EncoderBackend> SelectableBackends(GpuVendor vendor, bool hevc) {
+  std::vector<EncoderBackend> list;
+  if (vendor == GpuVendor::Amd) list = {EncoderBackend::Amf, EncoderBackend::FfmpegAmf};
+  if (vendor == GpuVendor::Nvidia) list = {EncoderBackend::FfmpegNvenc};
+  if (vendor == GpuVendor::Intel) list = {EncoderBackend::FfmpegQsv};
+  list.push_back(EncoderBackend::Mft);
+  if (!hevc) list.push_back(EncoderBackend::Software);
+  return list;
+}
+
 // Prefer the AMD SDK and FFmpeg on D3D, then fall back to system encoders.
+// A [preferred] encoder that suits this GPU goes first, before the same chain.
 inline std::vector<EncoderBackend> PlanEncoderBackends(GpuVendor vendor, bool hevc, bool av1, uint8_t color,
-                                                       bool hardware, bool has_d3d_device) {
+                                                       bool hardware, bool has_d3d_device,
+                                                       EncoderBackend preferred = EncoderBackend::Unknown) {
   if (!hardware) {
     if (!hevc && !av1) return {EncoderBackend::Software};
     return {};
@@ -102,6 +125,11 @@ inline std::vector<EncoderBackend> PlanEncoderBackends(GpuVendor vendor, bool he
   }
   chain.push_back(EncoderBackend::Mft);
   if (!hevc) chain.push_back(EncoderBackend::Software);
+  const auto selectable = SelectableBackends(vendor, hevc);
+  if (std::find(selectable.begin(), selectable.end(), preferred) != selectable.end()) {
+    chain.erase(std::remove(chain.begin(), chain.end(), preferred), chain.end());
+    chain.insert(chain.begin(), preferred);
+  }
   return chain;
 }
 

@@ -183,7 +183,9 @@ class _OpenRemoteAppState extends State<OpenRemoteApp> {
     state.reportDeviceToolError = (error) {
       final context = rootNavigatorKey.currentContext;
       if (context == null) return;
-      final message = error.isEmpty ? S.of(context).deviceToolFailed : error;
+      final message = error.isEmpty
+          ? S.of(context).deviceToolFailed
+          : S.of(context).said(error);
       showOUToast(context, message);
     };
     _stopAppearanceSync = syncSessionAppearance(appearance);

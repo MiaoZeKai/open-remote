@@ -81,18 +81,38 @@ void main() {
     );
   }
 
-  test('LAN pairing QR encodes a single address, distinct from login', () {
-    const address = '10.0.0.42:52100';
-    expect(lanAddressFromQr(Uri.parse(lanPairingQr(address))), address);
+  test('LAN pairing QR carries every address, distinct from login', () {
+    const address = '10.0.0.42:52100', overlay = '100.64.0.9:52100';
+    for (final list in [
+      [address],
+      [address, overlay],
+    ]) {
+      final parsed = LanInvite.parse(Uri.parse(LanInvite(list).link))!;
+      expect(parsed.addresses, list);
+      expect(parsed.open, isFalse);
+    }
+    final ticket = 'c' * 64, pin = 'e' * 64;
+    final open = LanInvite.parse(
+      Uri.parse(LanInvite([address], ticket: ticket, pin: pin).link),
+    )!;
+    expect((open.addresses.single, open.ticket, open.pin), (
+      address,
+      ticket,
+      pin,
+    ));
     for (final text in [
+      'openremote://lan?address=$address&ticket=$ticket',
+      'openremote://lan?address=$address&ticket=$ticket&x=$pin',
+      'openremote://lan?address=$address&ticket=short&pin=$pin',
+      'openremote://lan?address=$address&ticket=$ticket&ticket=$ticket&pin=$pin',
       '$origin/authorize#scan=$code',
       'openremote://lan:80?address=$address',
       'openremote://lan/other?address=$address',
-      'openremote://lan?address=$address&address=$address',
+      'openremote://lan?${List.filled(9, 'address=$address').join('&')}',
       'openremote://lan?address=$address&x=1',
       'openremote://lan?address=$address#scan=$code',
     ]) {
-      expect(lanAddressFromQr(Uri.parse(text)), isNull, reason: text);
+      expect(LanInvite.parse(Uri.parse(text)), isNull, reason: text);
     }
   });
 
@@ -119,14 +139,16 @@ void main() {
     expect(find.text('请先在手机上登录账号。'), findsOneWidget);
     await tester.tap(find.text('重新扫码'));
     await tester.pumpAndSettle();
-    readQr(tester, lanPairingQr('127.0.0.1:52100'));
+    readQr(tester, const LanInvite(['127.0.0.1:52100']).link);
     await tester.pumpAndSettle();
-    expect(find.text('请输入有效的局域网地址和端口'), findsOneWidget);
+    expect(find.text('请输入有效的内网地址和端口'), findsOneWidget);
     await tester.tap(find.text('重新扫码'));
     await tester.pumpAndSettle();
-    readQr(tester, lanPairingQr('10.0.0.42:52100'));
+    readQr(tester, const LanInvite(['127.0.0.1:52100', '10.0.0.42:52100']).link);
     await tester.pumpAndSettle();
     expect(find.byType(MobileScanner), findsNothing);
+    expect(state.lan.connecting, ['10.0.0.42:52100']);
+    state.lan.cancelAddress();
     expect(state.loggedIn, isFalse);
     expect(state.lan.paired, isEmpty);
     expect(requests, isEmpty);

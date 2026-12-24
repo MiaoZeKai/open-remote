@@ -20,7 +20,7 @@ func TestPeerInboxBuffersTrickleBurst(t *testing.T) {
 	gotPeer := make(chan *peer, 1)
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p, cleanup := b.upgrade(w, r)
+		p, cleanup := b.upgrade(w, r, "")
 		if p == nil {
 			return
 		}

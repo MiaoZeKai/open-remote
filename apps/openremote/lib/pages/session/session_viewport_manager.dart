@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'session_coordinator.dart';
 import 'session_ipc_protocol.dart';
 import 'session_ipc_transport.dart';
+import '../../strings.dart';
 
 /// Descriptor of a desired unified detached child window.
 @immutable
@@ -192,8 +193,8 @@ class SessionViewportManager {
         final contentH = (contentW / aspect).clamp(320.0, 680.0);
         final id = 'display:$slot';
         final label = tile != null
-            ? (ms.labels[tile.id] ?? '屏幕 ${slot + 1}')
-            : '屏幕 ${slot + 1}';
+            ? (ms.labels[tile.id] ?? S.ofSystem.screenNumber(slot + 1))
+            : S.ofSystem.screenNumber(slot + 1);
         desired[id] = DesiredViewportWindow(
           viewportId: id,
           kind: ViewportKind.display,

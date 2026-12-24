@@ -126,6 +126,56 @@ void main() {
       navigator.currentState!.pop();
       await tester.pumpAndSettle();
       expect(viewports.last['right'], 360);
+
+      // A picture larger than its area keeps its size; the rest is cut off.
+      final area = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Stack(
+            children: [
+              Positioned(
+                top: 10,
+                left: 20,
+                width: 160,
+                height: 120,
+                child: Stack(
+                  key: area,
+                  children: [
+                    Positioned(
+                      top: -5.5,
+                      left: -30,
+                      width: 300.5,
+                      height: 200,
+                      child: WindowsHdrViewport(
+                        viewer: viewer,
+                        visible: true,
+                        exclusions: const [],
+                        clip: area,
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(viewports.last, {
+        'id': viewer.id,
+        'left': -20,
+        'top': 9,
+        'right': 581,
+        'bottom': 409,
+        'exclude': [
+          {'left': -20, 'top': 9, 'right': 581, 'bottom': 20},
+          {'left': -20, 'top': 260, 'right': 581, 'bottom': 409},
+          {'left': -20, 'top': 9, 'right': 40, 'bottom': 409},
+          {'left': 360, 'top': 9, 'right': 581, 'bottom': 409},
+        ],
+      });
       await tester.pumpWidget(const SizedBox());
       expect(viewports.last, {'id': viewer.id});
     },
