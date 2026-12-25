@@ -40,6 +40,8 @@ List<ORMenuEntry> controlCenterEntries(
   VoidCallback? onFiles,
   bool localCursor = true,
   ValueChanged<bool>? onCursor,
+  bool nativeTouch = false,
+  ValueChanged<bool>? onNativeTouch,
   bool actualSize = false,
   ValueChanged<bool>? onActualSize,
   bool fullScreen = false,
@@ -76,6 +78,7 @@ List<ORMenuEntry> controlCenterEntries(
   String? singleWindowBadge,
   String viewModeShortcut = '⌥⇧V',
   String fullScreenShortcut = 'fn F',
+  String? pointerLockShortcut,
 }) => [
       ORMenuItem(label: s.sessionDisplays, icon: Icons.desktop_windows_outlined, children: displayEntries ?? [
         ORMenuItem(label: s.currentDisplay, shortcut: s.display1),
@@ -189,6 +192,7 @@ List<ORMenuEntry> controlCenterEntries(
           ORMenuItem(
             label: s.remoteMouse,
             detail: s.remoteMouseHint,
+            shortcut: pointerLockShortcut,
             checked: !localCursor,
             enabled: !viewOnly,
             onTap: onCursor == null ? null : () => onCursor(false),
@@ -201,6 +205,15 @@ List<ORMenuEntry> controlCenterEntries(
             onTap: onCursor == null ? null : () => onCursor(true),
           ),
         ]),
+        if (onNativeTouch != null)
+          ORMenuItem(
+            label: s.nativeMultiTouch,
+            icon: Icons.touch_app_outlined,
+            detail: s.desktopNativeMultiTouchHint,
+            checked: nativeTouch,
+            enabled: !viewOnly,
+            onTap: () => onNativeTouch(!nativeTouch),
+          ),
         const ORMenuDivider(),
         ORMenuHeader(s.microphone),
         ORMenuItem(

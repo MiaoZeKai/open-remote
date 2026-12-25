@@ -427,7 +427,7 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
     }
 
     return ColoredBox(
-      color: c.surface,
+      color: context.or.pageBackground,
       child: Column(
         children: [
           ORTopBar(

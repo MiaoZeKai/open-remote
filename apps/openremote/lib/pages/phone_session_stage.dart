@@ -197,7 +197,102 @@ extension _SessionStage on _PhoneSessionPageState {
                   ],
                 ),
         ),
-        if (!_lockPortraitOnExit && _hasPeripherals && !_hintDismissed && !_inPip)
+        if (_immersiveMouse.platformCaptured && !_inPip)
+          Positioned(
+            top: rawSafe.top + 8,
+            left: math.max(48.0, rawSafe.left + 12),
+            right: math.max(48.0, (landscape ? sideRight : rawSafe.right) + 12),
+            child: Center(
+              child: ORSessionGlass(
+                borderRadius: BorderRadius.circular(24),
+                child: TextButton(
+                  key: const ValueKey('pointer-capture-unlock-chip'),
+                  onPressed: _unlockPointerCapture,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.lock_open_rounded,
+                        size: 16,
+                        color: Colors.white,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          s.mouseCaptureUnlockChip(
+                            hasKeyboard: devices.hasKeyboard,
+                          ),
+                          style: const TextStyle(color: Colors.white),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          )
+        else if (_immersiveMouse.shortcutPaused &&
+            _immersiveMouse.canToggle &&
+            !_resumeLockHintDismissed &&
+            !_inPip &&
+            !_sidePanel &&
+            !_bottomSheetOpen &&
+            !_modalOpen)
+          Positioned(
+            top: rawSafe.top + 8,
+            left: math.max(48.0, rawSafe.left + 12),
+            right: math.max(48.0, (landscape ? sideRight : rawSafe.right) + 12),
+            child: Center(
+              child: ORSessionGlass(
+                borderRadius: BorderRadius.circular(24),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: TextButton(
+                        key: const ValueKey('pointer-capture-resume-chip'),
+                        onPressed: _resumePointerCapture,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.lock_outline_rounded,
+                              size: 16,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                s.mouseCaptureResumeChip(
+                                  hasKeyboard: devices.hasKeyboard,
+                                ),
+                                style: const TextStyle(color: Colors.white),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    ORIconButton(
+                      key: const ValueKey('pointer-capture-resume-dismiss'),
+                      icon: Icons.close_rounded,
+                      tooltip: s.close,
+                      size: 36,
+                      iconSize: 16,
+                      color: Colors.white70,
+                      onPressed: () =>
+                          _setState(() => _resumeLockHintDismissed = true),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else if (!_lockPortraitOnExit && _hasPeripherals && !_hintDismissed && !_inPip)
           Positioned(
             top: rawSafe.top + 8,
             left: 48,
@@ -210,10 +305,7 @@ extension _SessionStage on _PhoneSessionPageState {
                   child: Text(
                     [
                       ?devices.primaryKeyboardName,
-                      if (_immersiveMouse.platformCaptured)
-                        s.mouseCaptureHint
-                      else
-                        ?devices.primaryMouseName,
+                      ?devices.primaryMouseName,
                       '×',
                     ].join(' · '),
                     style: const TextStyle(color: Colors.white),
@@ -360,6 +452,7 @@ extension _SessionStage on _PhoneSessionPageState {
         void moveCursor(Offset delta) =>
             _moveCursorByPixels(delta, viewport, base);
         final controls = _controlAllowed && !_inPip;
+        final nativeTouchStage = _nativeTouchActive;
         final showLocalCursor = _usesLocalCursor && _controlAllowed;
 
         return ClipRect(
@@ -375,124 +468,138 @@ extension _SessionStage on _PhoneSessionPageState {
                       PointerDeviceKind.touch,
                       PointerDeviceKind.stylus,
                     },
-                    onScaleStart: (d) {
-                      // Flutter also feeds pan/zoom into ScaleGestureRecognizer,
-                      // even with supportedDevices restricted to touch/stylus.
-                      _trackpadScale = d.kind == PointerDeviceKind.trackpad;
-                      if (_trackpadScale) return;
-                      _scaleStartZoom = _zoom;
-                      _scaleStartPan = _pan;
-                      _scaleStartFocal = d.localFocalPoint;
-                      _lastFocal = d.localFocalPoint;
-                      _twoFingerGesture = null;
-                      _touchDragging = false;
-                      if (controls &&
-                          _m.touchMode &&
-                          !_stageHadMultiplePointers &&
-                          d.pointerCount == 1) {
-                        _twoFingerTap.reset();
-                        final p = _stageToRemote(_stageTouchOrigin, screen);
-                        _m.cursor = p;
-                        _sendMove(p);
-                        _sendButton(0, down: true);
-                        _touchDragging = true;
-                      }
-                    },
-                    onScaleUpdate: (d) {
-                      if (_trackpadScale) return;
-                      if (d.pointerCount >= 2) {
-                        if (_touchDragging) {
-                          _sendButton(0, down: false);
-                          _touchDragging = false;
-                        }
-                        final travel = d.localFocalPoint - _scaleStartFocal;
-                        // Classify once so a scroll cannot turn into a zoom mid-swipe.
-                        if (_twoFingerGesture == null) {
-                          if (!controls || (d.scale - 1).abs() > 0.08) {
-                            _twoFingerGesture = _TwoFingerGesture.zoom;
-                          } else if (travel.distance >= 8) {
-                            _twoFingerGesture = _TwoFingerGesture.scroll;
-                          }
-                        }
-                        if (_twoFingerGesture != null) {
-                          _twoFingerTap.reset();
-                        }
-                        if (_twoFingerGesture == _TwoFingerGesture.zoom) {
-                          final nextZoom = (_scaleStartZoom * d.scale).clamp(
-                            1.0,
-                            4.0,
-                          );
-                          final nextPan = _clampPan(
-                            _scaleStartPan + travel,
-                            viewport,
-                            base,
-                            nextZoom,
-                          );
-                          _setState(() {
-                            if (nextZoom != _zoom) {
-                              _zoomIndicatorTimer?.cancel();
-                              _showZoomIndicator = true;
-                            }
-                            _zoom = nextZoom;
-                            _pan = nextZoom <= 1.01 ? Offset.zero : nextPan;
-                          });
-                        } else if (_twoFingerGesture ==
-                            _TwoFingerGesture.scroll) {
-                          final delta = d.localFocalPoint - _lastFocal;
-                          const scrollGain = 7.0;
-                          _sendWheel(
-                            (-delta.dx * scrollGain).round(),
-                            (-delta.dy * scrollGain).round(),
-                          );
-                          _lastFocal = d.localFocalPoint;
-                        }
-                        return;
-                      }
-
-                      // Single finger.
-                      if (_stageHadMultiplePointers) return;
-                      if (!controls) {
-                        // In view-only mode, single finger pans when zoomed in.
-                        if (_zoom > 1.02) {
-                          _setState(
-                            () => _pan = _clampPan(
-                              _pan + d.focalPointDelta,
-                              viewport,
-                              base,
-                              _zoom,
-                            ),
-                          );
-                        }
-                        return;
-                      }
-                      if (_m.touchMode) {
-                        final p = _stageToRemote(d.localFocalPoint, screen);
-                        _m.cursor = p;
-                        _sendMove(p);
-                      } else {
-                        moveCursor(d.focalPointDelta);
-                      }
-                    },
-                    onScaleEnd: (_) {
-                      if (_trackpadScale) return;
-                      if (_twoFingerGesture == _TwoFingerGesture.zoom &&
-                          _showZoomIndicator) {
-                        _zoomIndicatorTimer?.cancel();
-                        _zoomIndicatorTimer = Timer(
-                          const Duration(milliseconds: 600),
-                          () {
-                            if (mounted) {
-                              _setState(() => _showZoomIndicator = false);
+                    onScaleStart: nativeTouchStage
+                        ? null
+                        : (d) {
+                            // Flutter also feeds pan/zoom into ScaleGestureRecognizer,
+                            // even with supportedDevices restricted to touch/stylus.
+                            _trackpadScale =
+                                d.kind == PointerDeviceKind.trackpad;
+                            if (_trackpadScale) return;
+                            _scaleStartZoom = _zoom;
+                            _scaleStartPan = _pan;
+                            _scaleStartFocal = d.localFocalPoint;
+                            _lastFocal = d.localFocalPoint;
+                            _twoFingerGesture = null;
+                            _touchDragging = false;
+                            if (controls &&
+                                _m.touchMode &&
+                                !_stageHadMultiplePointers &&
+                                d.pointerCount == 1) {
+                              _twoFingerTap.reset();
+                              final p = _stageToRemote(
+                                _stageTouchOrigin,
+                                screen,
+                              );
+                              _m.cursor = p;
+                              _sendMove(p);
+                              _sendButton(0, down: true);
+                              _touchDragging = true;
                             }
                           },
-                        );
-                      }
-                      if (_touchDragging) {
-                        _sendButton(0, down: false);
-                        _touchDragging = false;
-                      }
-                    },
-                    onTapUp: !controls
+                    onScaleUpdate: nativeTouchStage
+                        ? null
+                        : (d) {
+                            if (_trackpadScale) return;
+                            if (d.pointerCount >= 2) {
+                              if (_touchDragging) {
+                                _sendButton(0, down: false);
+                                _touchDragging = false;
+                              }
+                              final travel =
+                                  d.localFocalPoint - _scaleStartFocal;
+                              // Classify once so a scroll cannot turn into a zoom mid-swipe.
+                              if (_twoFingerGesture == null) {
+                                if (!controls || (d.scale - 1).abs() > 0.08) {
+                                  _twoFingerGesture = _TwoFingerGesture.zoom;
+                                } else if (travel.distance >= 8) {
+                                  _twoFingerGesture = _TwoFingerGesture.scroll;
+                                }
+                              }
+                              if (_twoFingerGesture != null) {
+                                _twoFingerTap.reset();
+                              }
+                              if (_twoFingerGesture == _TwoFingerGesture.zoom) {
+                                final nextZoom = (_scaleStartZoom * d.scale)
+                                    .clamp(1.0, 4.0);
+                                final nextPan = _clampPan(
+                                  _scaleStartPan + travel,
+                                  viewport,
+                                  base,
+                                  nextZoom,
+                                );
+                                _setState(() {
+                                  if (nextZoom != _zoom) {
+                                    _zoomIndicatorTimer?.cancel();
+                                    _showZoomIndicator = true;
+                                  }
+                                  _zoom = nextZoom;
+                                  _pan = nextZoom <= 1.01
+                                      ? Offset.zero
+                                      : nextPan;
+                                });
+                              } else if (_twoFingerGesture ==
+                                  _TwoFingerGesture.scroll) {
+                                final delta = d.localFocalPoint - _lastFocal;
+                                const scrollGain = 7.0;
+                                _sendWheel(
+                                  (-delta.dx * scrollGain).round(),
+                                  (-delta.dy * scrollGain).round(),
+                                );
+                                _lastFocal = d.localFocalPoint;
+                              }
+                              return;
+                            }
+
+                            // Single finger.
+                            if (_stageHadMultiplePointers) return;
+                            if (!controls) {
+                              // In view-only mode, single finger pans when zoomed in.
+                              if (_zoom > 1.02) {
+                                _setState(
+                                  () => _pan = _clampPan(
+                                    _pan + d.focalPointDelta,
+                                    viewport,
+                                    base,
+                                    _zoom,
+                                  ),
+                                );
+                              }
+                              return;
+                            }
+                            if (_m.touchMode) {
+                              final p = _stageToRemote(
+                                d.localFocalPoint,
+                                screen,
+                              );
+                              _m.cursor = p;
+                              _sendMove(p);
+                            } else {
+                              moveCursor(d.focalPointDelta);
+                            }
+                          },
+                    onScaleEnd: nativeTouchStage
+                        ? null
+                        : (_) {
+                            if (_trackpadScale) return;
+                            if (_twoFingerGesture == _TwoFingerGesture.zoom &&
+                                _showZoomIndicator) {
+                              _zoomIndicatorTimer?.cancel();
+                              _zoomIndicatorTimer = Timer(
+                                const Duration(milliseconds: 600),
+                                () {
+                                  if (mounted) {
+                                    _setState(() => _showZoomIndicator = false);
+                                  }
+                                },
+                              );
+                            }
+                            if (_touchDragging) {
+                              _sendButton(0, down: false);
+                              _touchDragging = false;
+                            }
+                          },
+                    onTapUp: !controls || nativeTouchStage
                         ? null
                         : (d) {
                             if (_stageHadMultiplePointers) return;

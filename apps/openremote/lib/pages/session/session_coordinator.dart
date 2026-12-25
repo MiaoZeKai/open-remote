@@ -190,6 +190,12 @@ class SessionCoordinator extends ChangeNotifier {
   bool _localCursor = true;
   bool get localCursor => _localCursor;
 
+  bool _hostNativeTouch = false;
+  bool get hostNativeTouch => _hostNativeTouch;
+
+  bool _nativeTouch = false;
+  bool get nativeTouch => _nativeTouch;
+
   bool _actualSize = false;
   bool get actualSize => _actualSize;
 
@@ -330,6 +336,7 @@ class SessionCoordinator extends ChangeNotifier {
     _syncDisplayTabs();
     _localCursor =
         preferences.read<bool>('localCursor', legacyKey: _cursorLegacyKey) ?? _localCursor;
+    _nativeTouch = preferences.read<bool>('nativeTouch') ?? _nativeTouch;
     _showNetworkOverlay =
         preferences.read<bool>('showNetwork', legacyKey: _networkLegacyKey) ?? _showNetworkOverlay;
     _actualSize = preferences.read<bool>('actualSize') ?? _actualSize;
@@ -357,6 +364,7 @@ class SessionCoordinator extends ChangeNotifier {
     if (message != null) _problem = message;
     _connecting = nextPhase != RemotePhase.streaming;
     if (nextPhase == RemotePhase.failed || nextPhase == RemotePhase.ended) {
+      _hostNativeTouch = false;
       clearMicrophone();
     } else if (nextPhase != RemotePhase.streaming) {
       setMicrophoneStopped();
@@ -371,6 +379,7 @@ class SessionCoordinator extends ChangeNotifier {
     _phase = RemotePhase.connecting;
     _connecting = true;
     _problem = null;
+    _hostNativeTouch = false;
     clearMicrophone();
     _publishStates();
   }
@@ -388,6 +397,7 @@ class SessionCoordinator extends ChangeNotifier {
     _phase = RemotePhase.connecting;
     _problem = null;
     _assistProblem = null;
+    _hostNativeTouch = false;
     clearMicrophone();
     onTargetReconfigured?.call();
     _publishStates();
@@ -403,6 +413,7 @@ class SessionCoordinator extends ChangeNotifier {
     stats.value = RemoteStats(since: stats.value.since);
     _phase = RemotePhase.connecting;
     _connecting = true;
+    _hostNativeTouch = false;
     clearMicrophone();
     onMenuCloseRequested?.call();
     onTargetReconfigured?.call();
@@ -425,6 +436,23 @@ class SessionCoordinator extends ChangeNotifier {
   void setLocalCursor(bool local) {
     _localCursor = local;
     preferences.write('localCursor', local, legacyKey: _cursorLegacyKey);
+    onMenuCloseRequested?.call();
+    _publishStates();
+  }
+
+  void setHostNativeTouch(bool supported) {
+    if (_hostNativeTouch == supported) return;
+    _hostNativeTouch = supported;
+    _publishStates();
+  }
+
+  void setNativeTouch(bool enabled) {
+    if (_nativeTouch == enabled) {
+      onMenuCloseRequested?.call();
+      return;
+    }
+    _nativeTouch = enabled;
+    preferences.write('nativeTouch', enabled);
     onMenuCloseRequested?.call();
     _publishStates();
   }
@@ -803,6 +831,8 @@ class SessionCoordinator extends ChangeNotifier {
         if (wantView != viewOnly) toggleViewMode();
       case 'cmd.setLocalCursor':
         setLocalCursor(command.args['local'] != false);
+      case 'cmd.setNativeTouch':
+        setNativeTouch(command.args['enabled'] == true);
       case 'cmd.setActualSize':
         setActualSize(command.args['on'] == true);
       case 'cmd.toggleSendShortcuts':
@@ -984,6 +1014,10 @@ class SessionCoordinator extends ChangeNotifier {
     final fullScreenShortcut = LocalShortcut.fullScreen.available
         ? keyboard.local[LocalShortcut.fullScreen]!.caps(mac: false).join('+')
         : 'fn F';
+    final pointerLockShortcut =
+        keyboard.local[LocalShortcut.togglePointerLock]!
+            .caps(mac: _macShortcuts)
+            .join(_macShortcuts ? '' : '+');
     return SessionSharedState(
       sessionId: sessionId,
       deviceName: deviceName,
@@ -1045,11 +1079,14 @@ class SessionCoordinator extends ChangeNotifier {
           MicInputItem(uid: item.uid, name: item.name),
       ]),
       localCursor: _localCursor,
+      hostNativeTouch: _hostNativeTouch,
+      nativeTouch: _nativeTouch,
       actualSize: _actualSize,
       sendShortcuts: sendShortcuts && !viewOnly,
       nextDisplayShortcut: nextShortcut,
       viewModeShortcut: viewShortcut,
       fullScreenShortcut: fullScreenShortcut,
+      pointerLockShortcut: pointerLockShortcut,
       preferredBitrate: _preferredBitrate,
       preferredStreamLimit: _preferredStreamLimit,
       smooth: _smooth,

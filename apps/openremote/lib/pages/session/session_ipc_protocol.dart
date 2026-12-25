@@ -631,11 +631,14 @@ class SessionSharedState {
     this.micInputUid,
     this.micInputs = const [],
     this.localCursor = true,
+    this.hostNativeTouch = false,
+    this.nativeTouch = false,
     this.actualSize = false,
     this.sendShortcuts = false,
     this.nextDisplayShortcut = '',
     this.viewModeShortcut = '⌥⇧V',
     this.fullScreenShortcut = 'fn F',
+    this.pointerLockShortcut = '⌃⌥↩',
     this.preferredBitrate,
     this.preferredStreamLimit,
     this.smooth = true,
@@ -694,6 +697,8 @@ class SessionSharedState {
 
   // Input / shortcuts / quality / remote windows / files
   final bool localCursor;
+  final bool hostNativeTouch;
+  final bool nativeTouch;
 
   /// One remote pixel on one of this screen's, instead of fitting the window.
   final bool actualSize;
@@ -701,6 +706,7 @@ class SessionSharedState {
   final String nextDisplayShortcut;
   final String viewModeShortcut;
   final String fullScreenShortcut;
+  final String pointerLockShortcut;
   final int? preferredBitrate;
   final Size? preferredStreamLimit;
   final bool smooth;
@@ -758,11 +764,14 @@ class SessionSharedState {
     bool clearMicInputUid = false,
     List<MicInputItem>? micInputs,
     bool? localCursor,
+    bool? hostNativeTouch,
+    bool? nativeTouch,
     bool? actualSize,
     bool? sendShortcuts,
     String? nextDisplayShortcut,
     String? viewModeShortcut,
     String? fullScreenShortcut,
+    String? pointerLockShortcut,
     int? preferredBitrate,
     bool clearPreferredBitrate = false,
     Size? preferredStreamLimit,
@@ -811,11 +820,14 @@ class SessionSharedState {
     micInputUid: clearMicInputUid ? null : (micInputUid ?? this.micInputUid),
     micInputs: micInputs ?? this.micInputs,
     localCursor: localCursor ?? this.localCursor,
+    hostNativeTouch: hostNativeTouch ?? this.hostNativeTouch,
+    nativeTouch: nativeTouch ?? this.nativeTouch,
     actualSize: actualSize ?? this.actualSize,
     sendShortcuts: sendShortcuts ?? this.sendShortcuts,
     nextDisplayShortcut: nextDisplayShortcut ?? this.nextDisplayShortcut,
     viewModeShortcut: viewModeShortcut ?? this.viewModeShortcut,
     fullScreenShortcut: fullScreenShortcut ?? this.fullScreenShortcut,
+    pointerLockShortcut: pointerLockShortcut ?? this.pointerLockShortcut,
     preferredBitrate: clearPreferredBitrate ? null : (preferredBitrate ?? this.preferredBitrate),
     preferredStreamLimit: clearPreferredStreamLimit
         ? null
@@ -866,11 +878,14 @@ class SessionSharedState {
     'micInputUid': ?micInputUid,
     'micInputs': [for (final m in micInputs) m.toJson()],
     'localCursor': localCursor,
+    'hostNativeTouch': hostNativeTouch,
+    'nativeTouch': nativeTouch,
     'actualSize': actualSize,
     'sendShortcuts': sendShortcuts,
     'nextDisplayShortcut': nextDisplayShortcut,
     'viewModeShortcut': viewModeShortcut,
     'fullScreenShortcut': fullScreenShortcut,
+    'pointerLockShortcut': pointerLockShortcut,
     'preferredBitrate': ?preferredBitrate,
     if (preferredStreamLimit != null) 'preferredStreamLimitW': preferredStreamLimit!.width,
     if (preferredStreamLimit != null) 'preferredStreamLimitH': preferredStreamLimit!.height,
@@ -950,11 +965,14 @@ class SessionSharedState {
             ])
           : const [],
       localCursor: raw['localCursor'] != false,
+      hostNativeTouch: raw['hostNativeTouch'] == true,
+      nativeTouch: raw['nativeTouch'] == true,
       actualSize: raw['actualSize'] == true,
       sendShortcuts: raw['sendShortcuts'] == true,
       nextDisplayShortcut: raw['nextDisplayShortcut'] as String? ?? '',
       viewModeShortcut: raw['viewModeShortcut'] as String? ?? '⌥⇧V',
       fullScreenShortcut: raw['fullScreenShortcut'] as String? ?? 'fn F',
+      pointerLockShortcut: raw['pointerLockShortcut'] as String? ?? '⌃⌥↩',
       preferredBitrate: (raw['preferredBitrate'] as num?)?.toInt(),
       preferredStreamLimit:
           limW != null && limH != null && limW > 0 && limH > 0 ? Size(limW, limH) : null,
@@ -1007,11 +1025,14 @@ class SessionSharedState {
       other.micInputUid == micInputUid &&
       listEquals(other.micInputs, micInputs) &&
       other.localCursor == localCursor &&
+      other.hostNativeTouch == hostNativeTouch &&
+      other.nativeTouch == nativeTouch &&
       other.actualSize == actualSize &&
       other.sendShortcuts == sendShortcuts &&
       other.nextDisplayShortcut == nextDisplayShortcut &&
       other.viewModeShortcut == viewModeShortcut &&
       other.fullScreenShortcut == fullScreenShortcut &&
+      other.pointerLockShortcut == pointerLockShortcut &&
       other.preferredBitrate == preferredBitrate &&
       other.preferredStreamLimit == preferredStreamLimit &&
       other.smooth == smooth &&
@@ -1059,11 +1080,14 @@ class SessionSharedState {
     micInputUid,
     Object.hashAll(micInputs),
     localCursor,
+    hostNativeTouch,
+    nativeTouch,
     actualSize,
     sendShortcuts,
     nextDisplayShortcut,
     viewModeShortcut,
     fullScreenShortcut,
+    pointerLockShortcut,
     preferredBitrate,
     preferredStreamLimit,
     smooth,
@@ -1252,6 +1276,9 @@ class SessionCommand {
 
   factory SessionCommand.setLocalCursor(bool local) =>
       SessionCommand('cmd.setLocalCursor', {'local': local});
+
+  factory SessionCommand.setNativeTouch(bool enabled) =>
+      SessionCommand('cmd.setNativeTouch', {'enabled': enabled});
 
   factory SessionCommand.setActualSize(bool on) =>
       SessionCommand('cmd.setActualSize', {'on': on});

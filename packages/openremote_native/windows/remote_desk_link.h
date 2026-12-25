@@ -27,6 +27,7 @@
 #include <thread>
 #include <vector>
 
+#include "remote_desk_shadow.h"
 #include "remote_media.h"
 
 namespace openremote_native {
@@ -83,7 +84,11 @@ class DeskLink {
   using Handler = std::function<void(const flutter::EncodableMap&)>;
   using Video = std::function<bool(uint8_t, const uint8_t*, size_t)>;
 
-  static std::shared_ptr<DeskLink> Open(Video video, bool control, std::chrono::milliseconds hello_wait);
+  static std::shared_ptr<DeskLink> Open(Video video, bool control, DeskObservation observation,
+                                        const std::string& lease);
+  void ObserveActive(DeskMode confirmed, bool unlock);
+  void ObserveRecovery(bool recovering) { shadow_.Recovering(recovering); }
+  void ObserveEnd() { shadow_.End(); }
   bool Control() const { return control_; }
   ~DeskLink();
 
@@ -96,6 +101,7 @@ class DeskLink {
   bool SupportsColor() const { return supports_color_; }
   bool SupportsMultiScreen() const { return supports_multiscreen_; }
   bool SupportsWindowTarget() const { return supports_window_target_; }
+  bool SupportsNativeTouch() const { return supports_native_touch_; }
   bool IsOpen() const { return !closed_; }
   bool SupportsCaptureDrain() const { return supports_capture_drain_; }
   bool DrainCaptures();
@@ -107,14 +113,16 @@ class DeskLink {
   void Close();
 
  private:
-  DeskLink(HANDLE pipe, Video video, DWORD helper, bool control)
-      : pipe_(pipe), video_(std::move(video)), helper_(helper), control_(control) {}
+  DeskLink(HANDLE pipe, Video video, DWORD helper, bool control, DeskMode approval, const std::string& lease)
+      : pipe_(pipe), video_(std::move(video)), helper_(helper), control_(control), shadow_(approval), lease_(lease) {}
   static void Read(std::weak_ptr<DeskLink> weak, HANDLE pipe);
 
   HANDLE pipe_;
   Video video_;
   const DWORD helper_;
   const bool control_;
+  DeskShadow shadow_;
+  const std::string lease_;
   std::mutex write_;
   std::atomic<bool> closed_{false};
   std::atomic<bool> supports_color_{false};
@@ -125,6 +133,7 @@ class DeskLink {
   int drain_reply_ = 0;
   std::atomic<bool> supports_multiscreen_{false};
   std::atomic<bool> supports_window_target_{false};
+  std::atomic<bool> supports_native_touch_{false};
   std::atomic<bool> supports_av1_{false};
   std::atomic<bool> supports_bitrate_confirmation_{false};
   std::atomic<bool> supports_display_target_{false};

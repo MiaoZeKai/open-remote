@@ -109,6 +109,10 @@ type QualityMessage struct {
 	VideoFormat   bool `json:"videoFormat,omitempty"`
 	FixedSize     bool `json:"fixedSize,omitempty"`
 	ExtendedSizes bool `json:"extendedSizes,omitempty"`
+	// NativeTouch is advertised in quality-ready/capabilities by hosts that
+	// inject multi-touch contacts directly (Windows). Kept separate from
+	// SessionSettings.Supports so older peers never reject session-state.
+	NativeTouch bool `json:"nativeTouch,omitempty"`
 	// On quality-ready, the worker orders format acknowledgements before new
 	// pictures. On video-format-applied, the reference chain stayed intact.
 	LiveCadence         bool  `json:"liveCadence,omitempty"`

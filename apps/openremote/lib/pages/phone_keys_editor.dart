@@ -96,6 +96,7 @@ extension _VirtualKeysEditor on _PhoneSessionPageState {
       _vkMenuOpen = false;
       _vkEditor = _VKEditor(layout, isNew: isNew);
     });
+    _syncMobileInputState();
   }
 
   void _vkChange(void Function(_VKEditor editor) change) {

@@ -55,9 +55,12 @@ type ServerConfig struct {
 	HostKey           string
 	Accounts          *AccountStore
 	Mailer            MailSender
-	// AdminEmails may use /admin (each needs two-factor sign-in on).
+	// AdminEmails may use /admin. Each needs two-factor sign-in on, unless
+	// AdminWithout2FA is set. An account that has it on must always use it.
+	AdminWithout2FA bool
 	AdminEmails      []string
 	UpdatesDirectory string
+	ServerUpdate     ServerUpdateConfig
 	Compatibility    Compatibility
 	// FlutterWebDirectory optionally serves a separately built Flutter viewer.
 	// The embedded legacy client remains available at the root path.
@@ -82,6 +85,7 @@ type broker struct {
 	qrRequests     map[string]*qrRequest
 	captchas       *captchaStore
 	emailCodes     *emailCodeStore
+	inviteCodes    *emailCodeStore
 	resetCodes     *emailCodeStore
 	resetMailSlots chan struct{}
 	toolJobs       map[string]*toolJob
@@ -96,6 +100,8 @@ type broker struct {
 	deviceUpdates  map[string]*deviceUpdate
 	shareMu        sync.Mutex
 	shareCounts    map[string]int
+	adminCache     adminCacheState
+	serverUpdates  *serverUpdateChecker
 }
 
 type room struct {
@@ -152,7 +158,7 @@ func newServer(config ServerConfig) (http.Handler, *broker) {
 		config: config, rooms: make(map[string]*room), attempts: make(map[string]map[string]int),
 		connections: make(chan struct{}, config.MaxConnections), devices: make(map[string]*liveDevice), takeovers: make(map[string]takeoverLease), watchers: make(map[*watcher]struct{}),
 		passwordChecks: make(chan struct{}, 4), qrRequests: make(map[string]*qrRequest),
-		captchas: newCaptchaStore(), emailCodes: newEmailCodeStore(),
+		captchas: newCaptchaStore(), emailCodes: newEmailCodeStore(), inviteCodes: newEmailCodeStore(),
 		resetCodes: newEmailCodeStore(), resetMailSlots: make(chan struct{}, 8),
 		toolJobs: make(map[string]*toolJob), toolTunnels: make(map[string]*toolTunnel),
 		toolStreams:    make(map[string]*toolStream),
@@ -162,6 +168,7 @@ func newServer(config ServerConfig) (http.Handler, *broker) {
 		started:        time.Now(),
 		sessions:       make(map[string]*activeSession),
 		deviceUpdates:  make(map[string]*deviceUpdate),
+		serverUpdates:  newServerUpdateChecker(config.ServerUpdate, config.Compatibility.ServerVersion),
 	}
 	if config.RelayStats != nil {
 		go b.pollRelay(*config.RelayStats)

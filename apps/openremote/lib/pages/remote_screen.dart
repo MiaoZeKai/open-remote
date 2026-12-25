@@ -10,7 +10,6 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
-import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:material_ui/material_ui.dart';
@@ -24,6 +23,9 @@ import '../remote_keys.dart';
 import '../logging/app_logger.dart';
 import '../logging/session_data.dart' show codecSettings;
 import '../strings.dart';
+import '../native_touch.dart';
+import 'session/actual_size_scrollbars.dart';
+import 'session/pointer_lock_session.dart';
 import 'session/remote_models.dart';
 import 'session/remote_stats_tracker.dart';
 import 'session/session_hint.dart';
@@ -62,6 +64,11 @@ class RemoteScreen extends StatefulWidget {
     this.preferredLimit,
     this.preferredFps,
     this.localCursor = true,
+    this.onLocalCursorChanged,
+    this.nativeTouch = false,
+    this.onNativeTouchChanged,
+    this.onHostNativeTouchChanged,
+    this.pointerLockBlocked = false,
     this.actualSize = false,
     this.reconnecting = false,
     this.stats,
@@ -111,12 +118,22 @@ class RemoteScreen extends StatefulWidget {
 
   /// 主控端鼠标: our own cursor over the picture, and the remote leaves its
   /// cursor out. Otherwise (被控端鼠标) the remote cursor is in the picture
-  /// and ours is hidden. Control sessions only; view-only always shows the
-  /// remote cursor.
+  /// and our pointer locks into the viewport to send relative deltas.
   final bool localCursor;
+  final ValueChanged<bool>? onLocalCursorChanged;
 
-  /// One remote pixel on one of this screen's. A picture larger than the
-  /// window moves when the pointer reaches an edge.
+  /// Windows-to-Windows native multi-touch: forward raw `PointerDeviceKind.touch`
+  /// contacts (up to 10 simultaneous fingers) directly to the Windows host while
+  /// leaving mouse input unaffected.
+  final bool nativeTouch;
+  final ValueChanged<bool>? onNativeTouchChanged;
+  final ValueChanged<bool>? onHostNativeTouchChanged;
+
+  /// True while a menu, cover, or blocking overlay sits over the picture so
+  /// pointer lock must be released and cannot be acquired.
+  final bool pointerLockBlocked;
+
+  /// One decoded pixel per local physical pixel. Use the scrollbars to pan.
   final bool actualSize;
   final bool hideWindowsHdr;
   final List<GlobalKey> windowsHdrExclusions;
@@ -141,8 +158,33 @@ class RemoteScreen extends StatefulWidget {
 }
 
 class RemoteScreenState extends State<RemoteScreen>
-    with WidgetsBindingObserver, SingleTickerProviderStateMixin
-    implements CtlScreen {
+    with WidgetsBindingObserver
+    implements CtlScreen, CtlDesktopMouse, CtlDesktopTouch {
+  @override
+  bool get ctlLocalCursor => widget.localCursor;
+  @override
+  bool get ctlPointerLocked => _pointerLock.locked;
+  @override
+  void setCtlLocalCursor(bool local) => widget.onLocalCursorChanged?.call(local);
+  @override
+  bool get ctlHostNativeTouch => _hostNativeTouch;
+  @override
+  bool get ctlNativeTouch => widget.nativeTouch;
+  @override
+  int get ctlActiveTouchCount => _nativeTouch.activeCount;
+  @override
+  void setCtlNativeTouch(bool enabled) => widget.onNativeTouchChanged?.call(enabled);
+  @override
+  Future<bool> setCtlPointerLocked(bool locked) async {
+    if (!locked) {
+      _pointerLock.unlock(reason: PointerLockReason.manual);
+      return false;
+    }
+    if (!_canLockPointer) return false;
+    _initialFocusDone = true;
+    if (!_focus.hasFocus) _focus.requestFocus();
+    return _acquirePointerLock();
+  }
   @override
   ValueListenable<RemoteStats>? get ctlStats => widget.stats;
   @override
@@ -165,22 +207,37 @@ class RemoteScreenState extends State<RemoteScreen>
   Timer? _formatRetry;
   int _formatRetries = 0;
   bool _control = false;
+  bool _hostNativeTouch = false;
+  late final NativeTouchController _nativeTouch = NativeTouchController(
+    onSend: (payload) => _viewer?.input(payload),
+  );
   SessionClipboard? _clipboard;
   Timer? _clipboardNoticeTimer;
   bool _clipboardNotice = false;
   final _clipboardOverlay = GlobalKey();
   final _clipboardKeys = <String>{};
+  late final PointerLockSession _pointerLock = PointerLockSession(
+    onStateChanged: () {
+      if (mounted) setState(() {});
+    },
+    onMoveRelative: (dx, dy) {
+      if (_canUsePointer) _viewer?.moveRelative(dx, dy);
+    },
+    onTransition: _onPointerLockTransition,
+  );
+  Timer? _pointerLockNoticeTimer;
+  String? _pointerLockNotice;
+  bool _pointerLockNoticeLocked = false;
+  final _pointerLockOverlay = GlobalKey();
+  bool _routeCurrent = true;
   int _buttons = 0;
   Offset _last = Offset.zero;
 
   /// The top left corner of a picture larger than the window, in pixels.
   Offset _corner = Offset.zero;
   final _area = GlobalKey();
-  late final Ticker _edgeTicker;
-  Duration _edgeTicked = Duration.zero;
-  // Only once the pointer has been away from the edges: coming in from the
-  // toolbar must not move the picture.
-  bool _edgeArmed = false;
+  Offset _minCorner = Offset.zero;
+  bool _scrollbarDragging = false;
   final _focus = FocusNode(debugLabel: 'remote screen');
   String? _error;
   var _phase = RemotePhase.connecting;
@@ -353,7 +410,6 @@ class RemoteScreenState extends State<RemoteScreen>
   @override
   void initState() {
     super.initState();
-    _edgeTicker = createTicker(_edgeTick);
     WidgetsBinding.instance.addObserver(this);
     // Nothing is offered until the host says what it supports.
     widget.security?.send = _sendSession;
@@ -366,18 +422,39 @@ class RemoteScreenState extends State<RemoteScreen>
       if (_focus.hasFocus) {
         _updateHook();
       } else {
+        _pointerLock.unlock(reason: PointerLockReason.focusLost);
         _stopHook();
         _releaseKeys();
       }
     });
     _keyboard.addListener(_onKeyboardSettings);
+    widget.displays?.addListener(_onDisplaysChanged);
+  }
+
+  void _onDisplaysChanged() {
+    if (!mounted) return;
+    _syncPointerLockGuard();
+    _syncNativeTouchGuard();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    if (isCurrent != _routeCurrent) {
+      _routeCurrent = isCurrent;
+      if (!_routeCurrent) {
+        _pointerLock.unlock(reason: PointerLockReason.overlay);
+        _nativeTouch.cancelAll();
+      }
+    }
   }
 
   void _setState(VoidCallback fn) => setState(fn);
 
   void _multiScreenChanged() {
     if (!mounted) return;
-
+    if (_nativeTouch.hasActive) _nativeTouch.cancelAll();
     _updateHook();
     setState(() {});
   }
@@ -387,12 +464,18 @@ class RemoteScreenState extends State<RemoteScreen>
     widget.streamStalls?.setMainVideoPaused(
       widget.remoteWindows?.mainPaused == true,
     );
+    _syncPointerLockGuard();
+    _syncNativeTouchGuard();
     setState(() {});
   }
 
   @override
   void didUpdateWidget(RemoteScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.displays != widget.displays) {
+      oldWidget.displays?.removeListener(_onDisplaysChanged);
+      widget.displays?.addListener(_onDisplaysChanged);
+    }
     if (oldWidget.muted != widget.muted) _viewer?.setMuted(widget.muted);
     if (oldWidget.smooth != widget.smooth) {
       unawaited(_viewer?.setSmooth(widget.smooth));
@@ -403,11 +486,23 @@ class RemoteScreenState extends State<RemoteScreen>
         if (mounted) _restorePreferredQuality();
       });
     }
-    if (oldWidget.localCursor != widget.localCursor) _sendCursor();
+    if (oldWidget.localCursor != widget.localCursor) {
+      _sendCursor();
+      _onLocalCursorChanged(widget.localCursor);
+    }
+    if (oldWidget.pointerLockBlocked != widget.pointerLockBlocked &&
+        widget.pointerLockBlocked) {
+      _pointerLock.unlock(reason: PointerLockReason.overlay);
+    }
+    if (oldWidget.actualSize != widget.actualSize && !widget.actualSize) {
+      _scrollbarDragging = false;
+    }
     if (oldWidget.sendShortcuts != widget.sendShortcuts) {
       _tryInitialFocus();
       _updateHook();
     }
+    _syncPointerLockGuard();
+    _syncNativeTouchGuard();
   }
 
   /// Focuses the remote picture at most once when the initial stream becomes
@@ -438,6 +533,7 @@ class RemoteScreenState extends State<RemoteScreen>
     widget.streamStalls?.check();
     // The window went to the back: nothing may stay pressed over there.
     if (state != AppLifecycleState.resumed) {
+      _pointerLock.unlock(reason: PointerLockReason.focusLost);
       _releaseKeys();
     } else if (_focus.hasFocus) {
       _updateHook();
@@ -547,6 +643,7 @@ class RemoteScreenState extends State<RemoteScreen>
   Future<void> _start() async {
     widget.streamStalls?.beginConnection();
     _control = false;
+    _setHostNativeTouch(false);
     _bitrateRetry?.cancel();
     _startupCodec.cancel();
     _decodeNotice.dismiss();
@@ -618,7 +715,11 @@ class RemoteScreenState extends State<RemoteScreen>
 
   void _set(RemotePhase phase, [String? message]) {
     if (_phase == RemotePhase.failed && phase == RemotePhase.ended) return;
-    if (phase != RemotePhase.streaming) _stopMicrophone();
+    if (phase != RemotePhase.streaming) {
+      _stopMicrophone();
+      _pointerLock.unlock(reason: PointerLockReason.disconnected);
+      _pointerLock.clearManualUnlock();
+    }
     if (phase != RemotePhase.switching) {
       _held?.release();
       _held = null;
@@ -864,6 +965,7 @@ class RemoteScreenState extends State<RemoteScreen>
         if (e['kind'] == 'quality-ready') {
           _initialHostFps ??= (e['fps'] as num?)?.toInt();
           _restoreBitratePending = true;
+          _setHostNativeTouch(e['nativeTouch'] == true);
         } else if (_preferredFormatId == e['id']) {
           _preferredFormatId = null;
           _formatRetries = 0;
@@ -992,10 +1094,16 @@ class RemoteScreenState extends State<RemoteScreen>
             _recovery.end();
             _set(RemotePhase.streaming);
             _sendCursor();
+          case 'connected' when _phase == RemotePhase.connecting:
+            _set(RemotePhase.preparingVideo);
         }
       case 'accepted':
         _retries = 0;
         _control = e['mode'] == 'control';
+        if (!_control) {
+          _pointerLock.unlock(reason: PointerLockReason.viewOnly);
+          _nativeTouch.cancelAll();
+        }
         if (_control) widget.security?.restorePreferences();
         _set(_recovery.active ? RemotePhase.switching : RemotePhase.connecting);
       case 'video-size':
@@ -1052,6 +1160,8 @@ class RemoteScreenState extends State<RemoteScreen>
         _decodeNotice.dismiss();
         _recovery.end();
         _awdlNotice.close();
+        _setHostNativeTouch(false);
+        _nativeTouch.cancelAll();
         _remoteCursor = null;
         _remoteCursorKey = null;
         _clearLocalRemoteCursor();
@@ -1136,6 +1246,11 @@ class RemoteScreenState extends State<RemoteScreen>
     _retry?.cancel();
     _clipboardNoticeTimer?.cancel();
     _clipboardNotice = false;
+    _clearPointerLockNotice();
+    _pointerLock.unlock(reason: PointerLockReason.disconnected);
+    _pointerLock.clearManualUnlock();
+    _setHostNativeTouch(false);
+    _nativeTouch.cancelAll();
     _retry = Timer(delay, () {
       if (mounted) unawaited(_start());
     });
@@ -1143,12 +1258,17 @@ class RemoteScreenState extends State<RemoteScreen>
 
   @override
   void dispose() {
+    _pointerLockNoticeTimer?.cancel();
+    _pointerLock.dispose();
+    _nativeTouch.cancelAll();
+    _nativeTouch.dispose();
     _stopMicrophone();
     _clearLocalRemoteCursor();
     _held?.release();
     _recovery.end();
     _formatRetry?.cancel();
     _awdlNotice.close();
+    widget.displays?.removeListener(_onDisplaysChanged);
     widget.multiScreen?.removeListener(_multiScreenChanged);
     widget.remoteWindows?.removeListener(_remoteWindowsChanged);
     _statsTracker.cancelAll();
@@ -1178,7 +1298,6 @@ class RemoteScreenState extends State<RemoteScreen>
       });
     }
     _focus.dispose();
-    _edgeTicker.dispose();
     super.dispose();
   }
 
@@ -1212,12 +1331,39 @@ class RemoteScreenState extends State<RemoteScreen>
         key: ValueKey(viewer.id),
         viewer: viewer,
         visible: !widget.hideWindowsHdr && widget.remoteWindows?.mainPaused != true,
-        exclusions: [...widget.windowsHdrExclusions, _clipboardOverlay],
+        exclusions: [
+          ...widget.windowsHdrExclusions,
+          _clipboardOverlay,
+          _pointerLockOverlay,
+        ],
         clip: _showsActualSize ? _area : null,
         child: texture,
       ),
       _ => texture,
     };
+  }
+
+  // Siblings of the input listener, so a local drag cannot become a
+  // remote mouse gesture. The native picture is clipped to the same area.
+  Widget _scrollbar(Axis axis, double extent, double offset) {
+    final horizontal = axis == Axis.horizontal;
+    return Positioned(
+      key: ValueKey(axis),
+      left: horizontal ? 0 : _box.width,
+      top: horizontal ? _box.height : 0,
+      width: horizontal ? _box.width : ActualSizeScrollbar.thickness,
+      height: horizontal ? ActualSizeScrollbar.thickness : _box.height,
+      child: TapRegion(
+        groupId: _area,
+        child: ActualSizeScrollbar(
+          axis: axis,
+          extent: extent,
+          offset: offset,
+          onScrollProgress: (p) => _scrollActualAxis(axis, p),
+          onDraggingChanged: _setScrollbarDragging,
+        ),
+      ),
+    );
   }
 
   @override
@@ -1226,9 +1372,18 @@ class RemoteScreenState extends State<RemoteScreen>
     _syncNativeBlur(context, _usesMacNativeVideo(viewer));
     return LayoutBuilder(
       builder: (context, constraints) {
-        _box = constraints.biggest;
+        _layoutPicture(constraints.biggest);
         final picture = _picture(_box);
-        return Focus(
+        if (_pointerLock.locked) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_pointerLock.locked) return;
+            final rect = _pointerLockRect();
+            if (rect != null) {
+              _pointerLock.updateRect(viewId: _currentViewId(), rect: rect);
+            }
+          });
+        }
+        final scene = Focus(
           focusNode: _focus,
           autofocus: true,
           skipTraversal: true,
@@ -1243,23 +1398,26 @@ class RemoteScreenState extends State<RemoteScreen>
             onPointerSignal: _scroll,
             onPointerPanZoomUpdate: _pan,
             child: MouseRegion(
-              // 被控端鼠标: the remote cursor is part of the picture.
-              // 主控端鼠标: when inside the remote viewport, apply the host's
-              // cursor bitmap directly to the local OS hardware cursor.
-              cursor: _control &&
+              // 被控端鼠标: on desktop, native pointer lock owns hiding the local
+              // cursor while captured so unlocking restores the OS cursor at once.
+              // 主控端鼠标: apply the host's cursor bitmap to the local OS cursor.
+              cursor: !_scrollbarDragging &&
+                      _control &&
                       _video != null &&
                       widget.remoteWindows?.mainPaused != true
                   ? (widget.localCursor
                       ? _remoteMouseCursor
-                      : SystemMouseCursors.none)
+                      : (_pointerLock.supported
+                          ? MouseCursor.defer
+                          : SystemMouseCursors.none))
                   : MouseCursor.defer,
-              onExit: (_) => _stopEdgeScroll(),
               child: Stack(
                 key: _area,
                 children: [
                   Positioned.fromRect(
                     rect: picture,
                     child: TapRegion(
+                      groupId: _area,
                       behavior: HitTestBehavior.opaque,
                       onTapInside: (_) {
                         if (viewer != null && _video != null) {
@@ -1339,6 +1497,12 @@ class RemoteScreenState extends State<RemoteScreen>
                         ),
                       ),
                     ),
+                  if (_pointerLockNotice case final notice?)
+                    PointerLockBanner(
+                      text: notice,
+                      cardKey: _pointerLockOverlay,
+                      locked: _pointerLockNoticeLocked,
+                    ),
                   if (_clipboardNotice)
                     Positioned(
                       left: 12,
@@ -1362,6 +1526,26 @@ class RemoteScreenState extends State<RemoteScreen>
               ),
             ),
           ),
+        );
+        final horizontal = _box.height < constraints.maxHeight;
+        final vertical = _box.width < constraints.maxWidth;
+        return Stack(
+          children: [
+            Positioned.fromRect(rect: Offset.zero & _box, child: scene),
+            if (horizontal) _scrollbar(Axis.horizontal, picture.width, -picture.left),
+            if (vertical) _scrollbar(Axis.vertical, picture.height, -picture.top),
+            if (horizontal && vertical)
+              Positioned(
+                left: _box.width,
+                top: _box.height,
+                right: 0,
+                bottom: 0,
+                child: ColoredBox(
+                  key: const ValueKey('actual-size-corner'),
+                  color: context.or.colors.surfaceMuted,
+                ),
+              ),
+          ],
         );
       },
     );

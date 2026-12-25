@@ -36,6 +36,7 @@ func (s *hostSession) announce() {
 		capability := s.videoState
 		capability.Kind, capability.Version, capability.VideoFormat = "capabilities", 1, s.videoFormatReady
 		capability.ExtendedSizes = s.videoFormatReady
+		capability.NativeTouch = s.nativeTouch
 		capability.MaxBitrate = s.supportedBitrate()
 		capability.HostEnv = enrichHostEnv(s.videoState.HostEnv, s.activePeer.Load())
 		s.sendQuality(capability)
@@ -334,6 +335,7 @@ func (s *hostSession) handleQualityCommand(data []byte) error {
 		s.rateConfirmed = false
 		s.clearRejection()
 		s.videoFormatReady = reply.VideoFormat && hostio.ValidVideoState(reply)
+		s.nativeTouch = reply.NativeTouch
 		s.liveCaptureFormats = s.videoFormatReady && reply.LiveCadence
 		if s.videoFormatReady {
 			s.videoState = reply

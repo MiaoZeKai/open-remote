@@ -266,7 +266,7 @@ func (s *viewerSession) handleQualityChannelMessage(dc *webrtc.DataChannel, mess
 			if reply.MaxBitrate < hostio.MinVideoBitrate || reply.MaxBitrate > hostio.MaxVideoBitrate {
 				reply.MaxBitrate = 0
 			}
-			s.out.event(Event{Kind: "quality-ready", VideoFormat: reply.VideoFormat && hostio.ValidVideoState(reply), ExtendedSizes: reply.ExtendedSizes,
+			s.out.event(Event{Kind: "quality-ready", NativeTouch: reply.NativeTouch, VideoFormat: reply.VideoFormat && hostio.ValidVideoState(reply), ExtendedSizes: reply.ExtendedSizes,
 				LimitWidth: reply.LimitWidth, LimitHeight: reply.LimitHeight, Width: reply.Width, Height: reply.Height, FPS: reply.FPS,
 				Modes: reply.Modes, Mode: reply.Mode, Encoder: displayText(reply.Encoder), Capture: displayText(reply.Capture), MaxBitrate: reply.MaxBitrate,
 				EncoderBackend: hostio.ValidEncoderBackend(reply.EncoderBackend), EncoderFallback: reply.EncoderFallback,
@@ -605,12 +605,12 @@ func (s *viewerSession) forwardInput(raw json.RawMessage) {
 		d.ChannelDown++
 		return
 	}
-	if (input.IsMotion() || display && input.Kind == "wheel") && dc.BufferedAmount() >= 16000 {
+	if (input.IsMotion() || input.IsTouchMoveOnly() || display && input.Kind == "wheel") && dc.BufferedAmount() >= 16000 {
 		d.Backlog++
 		return
 	}
 	body, err := hostio.EncodeInput(input)
-	if err != nil || dc.SendText(string(body)) != nil {
+	if err != nil || len(body) > 384 || dc.SendText(string(body)) != nil {
 		d.SendFailed++
 		return
 	}
