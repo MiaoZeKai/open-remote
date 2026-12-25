@@ -304,7 +304,7 @@ class LanPairingPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = S.of(context);
     return ColoredBox(
-      color: context.or.colors.surface,
+      color: context.or.pageBackground,
       child: Column(
         children: [
           ORTopBar(

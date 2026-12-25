@@ -622,7 +622,7 @@ class _AssistPageState extends State<AssistPage> {
     );
 
     return ColoredBox(
-      color: c.surface,
+      color: context.or.pageBackground,
       child: Column(
         children: [
           ORTopBar(
