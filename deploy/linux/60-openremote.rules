@@ -14,3 +14,6 @@ SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ENV{HID_NAME}=="OpenRemote (libvirtualhi
 SUBSYSTEMS=="input", ATTRS{name}=="OpenRemote (libvirtualhid)*", GROUP="input", MODE="0660", TAG+="uaccess"
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="OpenRemote Virtual*", GROUP="input", MODE="0660", TAG+="uaccess"
 SUBSYSTEM=="input", KERNEL=="js*", ATTRS{name}=="OpenRemote Virtual*", GROUP="input", MODE="0660", TAG+="uaccess"
+# Physical controllers read by the Linux desktop viewer (Go viewer helper).
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="input", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="js*", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="input", MODE="0660", TAG+="uaccess"
