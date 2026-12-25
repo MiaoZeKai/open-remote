@@ -55,8 +55,11 @@ int CALLBACK CollectTerminalFont(const LOGFONTW* face, const TEXTMETRICW* metric
 
 // Values from dwmapi.h on newer SDKs; defined here so older SDKs compile.
 constexpr DWORD kUseImmersiveDarkMode = 20;  // DWMWA_USE_IMMERSIVE_DARK_MODE
+constexpr DWORD kCaptionColor = 35;          // DWMWA_CAPTION_COLOR
 constexpr DWORD kSystemBackdropType = 38;    // DWMWA_SYSTEMBACKDROP_TYPE
 constexpr int kBackdropMainWindow = 2;       // DWMSBT_MAINWINDOW (Mica)
+constexpr DWORD kColorDefault = 0xFFFFFFFF;  // DWMWA_COLOR_DEFAULT
+constexpr DWORD kColorNone = 0xFFFFFFFE;     // DWMWA_COLOR_NONE
 
 constexpr UINT kTrayCallbackMessage = WM_APP + 0x42;
 constexpr UINT kTrayIconId = 1;
@@ -939,6 +942,12 @@ void OpenRemoteNativePlugin::HandleMethodCall(
     ::DwmExtendFrameIntoClientArea(hwnd, &margins);
     int type = kBackdropMainWindow;
     const HRESULT hr = ::DwmSetWindowAttribute(hwnd, kSystemBackdropType, &type, sizeof(type));
+    // Windows 11 22H2+ still paints the caption band with the system accent
+    // color when "Show accent color on title bars and window borders" is on,
+    // even over Mica. Hand the caption back to the material; the border keeps
+    // its system default.
+    const DWORD caption = SUCCEEDED(hr) ? kColorNone : kColorDefault;
+    ::DwmSetWindowAttribute(hwnd, kCaptionColor, &caption, sizeof(caption));
     result->Success(flutter::EncodableValue(SUCCEEDED(hr) ? "mica" : "none"));
     return;
   }
