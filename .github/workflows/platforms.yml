@@ -2,19 +2,10 @@ name: Platform builds
 
 # Compile the native clients without signing or publishing them. This stays
 # apart from ci.yml, which releases wait for: macOS runners can queue for long.
+# Branch protection requires PRs to be up to date with master before merge, so
+# post-merge pushes do not need to re-run all six platform builds.
 on:
   pull_request:
-    paths:
-      - '.github/workflows/platforms.yml'
-      - 'apps/**'
-      - 'cmd/**'
-      - 'internal/**'
-      - 'packages/**'
-      - 'scripts/**'
-      - 'go.mod'
-      - 'go.sum'
-  push:
-    branches: [master, main]
     paths:
       - '.github/workflows/platforms.yml'
       - 'apps/**'
