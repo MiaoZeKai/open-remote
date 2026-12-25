@@ -218,6 +218,8 @@ class SessionCoordinator extends ChangeNotifier {
   bool _micEnabled = false;
   bool get micEnabled => _micEnabled;
 
+  String? _gamepadName;
+
   bool _micStarting = false;
   bool get micStarting => _micStarting;
 
@@ -553,6 +555,15 @@ class SessionCoordinator extends ChangeNotifier {
     _micEnabled = false;
     _micStarting = false;
     _micInstalling = false;
+  }
+
+  void onGamepadEvent(Map<String, Object?> event) {
+    if (_disposed || event['kind'] != 'gamepad-local') return;
+    final name = (event['gamepadName'] as String?)?.trim() ?? '';
+    final next = name.isEmpty ? null : name;
+    if (_gamepadName == next) return;
+    _gamepadName = next;
+    _publishStates();
   }
 
   void onMicrophoneEvent(Map<String, Object?> event, {bool menuOpen = false}) {
@@ -1040,6 +1051,7 @@ class SessionCoordinator extends ChangeNotifier {
       micStarting: _micStarting,
       micInstalling: _micInstalling,
       micInputUid: _micInputUid,
+      gamepadName: _gamepadName,
       micInputs: List.unmodifiable([
         for (final item in _micInputs)
           MicInputItem(uid: item.uid, name: item.name),

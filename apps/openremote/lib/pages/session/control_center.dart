@@ -67,6 +67,8 @@ List<ORMenuEntry> controlCenterEntries(
   VoidCallback? onMicrophone,
   String? microphoneInput,
   List<ORMenuEntry> microphoneInputs = const [],
+  String? gamepadName,
+  bool gamepadSupported = false,
   bool remoteWindows = true,
   bool sasReady = true,
   VoidCallback? onSendSas,
@@ -212,6 +214,17 @@ List<ORMenuEntry> controlCenterEntries(
         ),
         if (microphoneInputs.isNotEmpty)
           ORMenuItem(label: s.micInput, detail: microphoneInput, children: microphoneInputs),
+        if (gamepadSupported) ...[
+          const ORMenuDivider(),
+          ORMenuHeader(s.gamepad),
+          ORMenuItem(
+            label: gamepadName?.isNotEmpty == true ? gamepadName! : s.noGamepadConnected,
+            icon: Icons.sports_esports_outlined,
+            detail: gamepadName?.isNotEmpty == true
+                ? s.gamepadAutoHint
+                : s.noGamepadConnectedHint(ios: false),
+          ),
+        ],
       ]),
       ORMenuItem(label: s.tools, icon: Icons.inventory_2_outlined, children: [
         ORMenuItem(label: s.fileTransfer, icon: Icons.drive_file_move_outlined, enabled: onFiles != null, onTap: onFiles),

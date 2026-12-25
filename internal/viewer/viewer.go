@@ -100,23 +100,26 @@ type Event struct {
 
 	MultiScreenStats *hostio.MultiScreenStats `json:"multiscreenStats,omitempty"`
 
-	MultiScreen     *hostio.MultiScreenLayout      `json:"multiscreen,omitempty"`
-	Codec           string                         `json:"codec,omitempty"`
-	CodecPreference string                         `json:"codecPreference,omitempty"`
-	Codecs          []hostio.VideoCodecOption      `json:"codecs,omitempty"`
-	Cursor          *hostio.CursorState            `json:"cursor,omitempty"`
-	Kind            string                         `json:"kind"`
-	State           string                         `json:"state,omitempty"`
-	Stage           string                         `json:"stage,omitempty"`
-	ElapsedMs       *int64                         `json:"elapsedMs,omitempty"`
-	Startup         *hostio.StartupTiming          `json:"startup,omitempty"`
-	ViewerInput     *hostio.ViewerInputDiagnostics `json:"viewerInput,omitempty"`
-	HostInput       *hostio.HostInputDiagnostics   `json:"hostInput,omitempty"`
-	StreamHealth    *hostio.StreamHealth           `json:"streamHealth,omitempty"`
-	Mode            string                         `json:"mode,omitempty"`
-	ViewOnly        *bool                          `json:"viewOnly,omitempty"`
-	Profile         string                         `json:"profile,omitempty"`
-	Route           string                         `json:"route,omitempty"`
+	MultiScreen     *hostio.MultiScreenLayout `json:"multiscreen,omitempty"`
+	Codec           string                    `json:"codec,omitempty"`
+	CodecPreference string                    `json:"codecPreference,omitempty"`
+	Codecs          []hostio.VideoCodecOption `json:"codecs,omitempty"`
+	Cursor          *hostio.CursorState       `json:"cursor,omitempty"`
+	Kind            string                    `json:"kind"`
+	// GamepadName is the local controller found by the desktop viewer. An
+	// empty name in a gamepad-local event means the controller was unplugged.
+	GamepadName  string                         `json:"gamepadName,omitempty"`
+	State        string                         `json:"state,omitempty"`
+	Stage        string                         `json:"stage,omitempty"`
+	ElapsedMs    *int64                         `json:"elapsedMs,omitempty"`
+	Startup      *hostio.StartupTiming          `json:"startup,omitempty"`
+	ViewerInput  *hostio.ViewerInputDiagnostics `json:"viewerInput,omitempty"`
+	HostInput    *hostio.HostInputDiagnostics   `json:"hostInput,omitempty"`
+	StreamHealth *hostio.StreamHealth           `json:"streamHealth,omitempty"`
+	Mode         string                         `json:"mode,omitempty"`
+	ViewOnly     *bool                          `json:"viewOnly,omitempty"`
+	Profile      string                         `json:"profile,omitempty"`
+	Route        string                         `json:"route,omitempty"`
 	// RouteProtocol describes the ICE candidate pair, not the connection
 	// from either endpoint to a TURN server. Retained for existing clients.
 	RouteProtocol         string                  `json:"routeProtocol,omitempty"`
@@ -325,6 +328,7 @@ type viewerSession struct {
 	unlockReadySent  bool
 	micAvailableSent bool
 	gamepad          *gamepadSender
+	localGamepadStop func()
 	stats            *time.Ticker
 	deadline         *time.Timer
 	isConnected      bool
@@ -345,6 +349,10 @@ type viewerSession struct {
 }
 
 func (s *viewerSession) close() {
+	if s.localGamepadStop != nil {
+		s.localGamepadStop()
+		s.localGamepadStop = nil
+	}
 	if s.gamepad != nil {
 		s.gamepad.close()
 	}

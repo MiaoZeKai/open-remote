@@ -1116,6 +1116,8 @@ class SessionWindowShellState extends State<SessionWindowShell> {
                 ),
             ]
           : const [],
+      gamepadName: shared.gamepadName,
+      gamepadSupported: !kIsWeb && defaultTargetPlatform == TargetPlatform.linux,
       sendShortcuts: shared.sendShortcuts,
       onSendShortcuts: !shared.isLive
           ? null

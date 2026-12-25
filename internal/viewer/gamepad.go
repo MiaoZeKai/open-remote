@@ -169,6 +169,11 @@ func (s *viewerSession) maybeEmitGamepadAvailable() {
 		return err == nil && dc.SendText(string(payload)) == nil
 	})
 	s.gamepad.setOnline(true)
+	if s.localGamepadStop == nil {
+		if stop := startLocalGamepad(s); stop != nil {
+			s.localGamepadStop = stop
+		}
+	}
 	s.out.event(Event{Kind: "gamepad-available"})
 }
 

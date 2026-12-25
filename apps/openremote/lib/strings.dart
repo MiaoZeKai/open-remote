@@ -2193,6 +2193,10 @@ class S {
           'Connect a Bluetooth or USB controller to use it here.',
         );
   String get gamepadEnabled => _t('用手柄控制电脑', 'Use controller on remote PC');
+  String get gamepadAutoHint => _t(
+    '插上即用，远端会创建虚拟手柄',
+    'Plug and play; the remote PC gets a virtual controller',
+  );
   String get gamepadEnabledHint => _t(
     '电脑上会出现一个 Xbox 手柄',
     'The remote PC sees an Xbox controller',

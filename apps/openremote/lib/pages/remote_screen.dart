@@ -54,6 +54,7 @@ class RemoteScreen extends StatefulWidget {
     required this.onPhase,
     this.streamStalls,
     this.onMicrophoneEvent,
+    this.onGamepadEvent,
     this.onAssistCodeError,
     this.launcher,
     this.muted = false,
@@ -124,6 +125,7 @@ class RemoteScreen extends StatefulWidget {
   final void Function(RemotePhase phase, String? message) onPhase;
   final StreamStallMonitor? streamStalls;
   final ValueChanged<Map<String, Object?>>? onMicrophoneEvent;
+  final ValueChanged<Map<String, Object?>>? onGamepadEvent;
   final ValueChanged<String>? onAssistCodeError;
   final bool muted;
 
@@ -802,6 +804,9 @@ class RemoteScreenState extends State<RemoteScreen>
 
   void _onEvent(Map<String, Object?> e) {
     if (!mounted) return;
+    if (e['kind'] case final String kind when kind.startsWith('gamepad-')) {
+      widget.onGamepadEvent?.call(e);
+    }
     if (_awdlNotice.receive(e)) {
       _awdlNotice.show(context, overPicture: true);
       return;
