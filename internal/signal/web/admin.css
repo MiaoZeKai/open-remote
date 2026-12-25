@@ -243,3 +243,16 @@ small a { color: inherit; overflow-wrap: anywhere; }
 .update-dialog-foot .dialog-buttons { margin-left: auto; }
 
 .version-config-dd { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; font-variant-numeric: tabular-nums; }
+
+.config .config-block { display: grid; gap: 12px; }
+.config .config-block dd { text-align: left; white-space: normal; }
+.relay-banner { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; background: var(--muted-surface); border: 1px solid var(--border); color: var(--text2); font-size: 13px; line-height: 1.55; }
+.relay-banner code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; padding: 1px 5px; border-radius: 5px; background: var(--selected); color: var(--text); }
+.relay-modes { display: grid; gap: 8px; }
+.relay-modes label { display: flex; align-items: flex-start; gap: 8px; color: var(--text); font-size: 13.5px; line-height: 1.5; cursor: pointer; }
+.relay-modes input[type="radio"] { width: auto; margin-top: 3px; flex-shrink: 0; }
+.relay-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 12px; }
+.relay-columns h3 { font-size: 13px; font-weight: 500; color: var(--text2); margin: 0 0 8px; }
+.relay-search { width: 100%; margin-bottom: 8px; }
+.relay-columns .table-wrap { max-height: 280px; overflow-y: auto; }
+@media (max-width: 900px) { .relay-columns { grid-template-columns: 1fr; } }
