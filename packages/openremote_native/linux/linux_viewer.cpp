@@ -233,8 +233,16 @@ struct Media {
     int16_t pcm[5760*2];
     int samples = opus_decode(opus,data,n,pcm,5760,0);
     if (samples<=0) return;
-    if (!player) player = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE,nullptr,
-        "pw-cat","--playback","--rate=48000","--channels=2","--format=s16","--latency=40ms","-",nullptr);
+    if (!player) {
+      // --raw is required for stdin ("-"); without it pw-cat treats "-" as an
+      // audio file and libsndfile fails with "Format not recognised", leaving
+      // the viewer silent. Fall back to pacat (PulseAudio/PipeWire-pulse).
+      player = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE,nullptr,
+          "pw-cat","--playback","--raw","--rate=48000","--channels=2","--format=s16","--latency=40ms","-",nullptr);
+      if (!player)
+        player = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE,nullptr,
+            "pacat","--playback","--raw","--rate=48000","--channels=2","--format=s16le","--latency-msec=40",nullptr);
+    }
     if (player && !g_output_stream_write_all(g_subprocess_get_stdin_pipe(player),pcm,samples*4,nullptr,nullptr,nullptr))
       g_clear_object(&player);
   }
