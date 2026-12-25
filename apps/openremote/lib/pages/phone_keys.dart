@@ -226,16 +226,21 @@ extension _VirtualKeys on _PhoneSessionPageState {
           onChanged: (direction) => _vkStick(control, direction),
         );
       case VKType.cursor:
-        return ORPadCursor(
-          size: w,
-          enabled: live,
-          semanticLabel: s.vkTypeName(VKType.cursor),
-          onMove: moveCursor,
-          onTap: () {
-            if (!_canControl) return;
-            unawaited(HapticFeedback.selectionClick());
-            _sendTapClick(0);
-          },
+        return Listener(
+          onPointerDown: (_) => _resetRelativeMoveRemainder(),
+          onPointerUp: (_) => _resetRelativeMoveRemainder(),
+          onPointerCancel: (_) => _resetRelativeMoveRemainder(),
+          child: ORPadCursor(
+            size: w,
+            enabled: live,
+            semanticLabel: s.vkTypeName(VKType.cursor),
+            onMove: moveCursor,
+            onTap: () {
+              if (!_canControl) return;
+              unawaited(HapticFeedback.selectionClick());
+              _sendTapClick(0);
+            },
+          ),
         );
       case VKType.handle:
         return ORPadHandle(
@@ -324,7 +329,12 @@ extension _VirtualKeys on _PhoneSessionPageState {
       child: GestureDetector(
         key: const ValueKey('vk-pill'),
         behavior: HitTestBehavior.opaque,
-        onTap: () => _setState(() => _vkMenuOpen = !_vkMenuOpen),
+        onTap: () {
+          final opening = !_vkMenuOpen;
+          if (opening) _releaseAllInput();
+          _setState(() => _vkMenuOpen = opening);
+          _syncMobileInputState();
+        },
         onLongPress: () {
           unawaited(HapticFeedback.mediumImpact());
           _vkEdit(layout);
@@ -383,7 +393,10 @@ extension _VirtualKeys on _PhoneSessionPageState {
           key: const ValueKey('vk-menu-scrim'),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () => _setState(() => _vkMenuOpen = false),
+            onTap: () {
+              _setState(() => _vkMenuOpen = false);
+              _syncMobileInputState();
+            },
           ),
         ),
       Positioned(
@@ -433,9 +446,13 @@ extension _VirtualKeys on _PhoneSessionPageState {
       _vkMenuOpen = false;
       _vkLibraryOpen = true;
     });
+    _syncMobileInputState();
   }
 
-  void _vkCloseLibrary() => _setState(() => _vkLibraryOpen = false);
+  void _vkCloseLibrary() {
+    _setState(() => _vkLibraryOpen = false);
+    _syncMobileInputState();
+  }
 }
 
 class _VKQuickMenu extends StatelessWidget {

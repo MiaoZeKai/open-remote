@@ -142,6 +142,7 @@ class _SessionPreviewPageState extends State<SessionPreviewPage>
         _coordinator.toggleViewMode();
       case LocalShortcut.fullScreen:
         unawaited(OpenRemoteNative.toggleFullScreen());
+      case LocalShortcut.togglePointerLock:
       case LocalShortcut.miniWindow:
       case LocalShortcut.toolbar:
       case LocalShortcut.annotate:
@@ -778,6 +779,15 @@ class _SessionPreviewPageState extends State<SessionPreviewPage>
             ),
             onAssistCodeError: (problem) => unawaited(_retryAssistCode(problem)),
             localCursor: _coordinator.localCursor,
+            onLocalCursorChanged: _coordinator.setLocalCursor,
+            nativeTouch: _coordinator.nativeTouch,
+            onNativeTouchChanged: _coordinator.setNativeTouch,
+            onHostNativeTouchChanged: _coordinator.setHostNativeTouch,
+            pointerLockBlocked:
+                _menuOpen ||
+                _menuMounted ||
+                cover != null ||
+                notice?.coversPicture == true,
             actualSize: _coordinator.actualSize,
             muted: !_coordinator.playSound,
             preferredBitrate: _coordinator.preferredBitrate,

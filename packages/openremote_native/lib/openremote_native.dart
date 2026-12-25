@@ -20,6 +20,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 export 'src/keyboard_hook.dart';
+export 'src/pointer_lock.dart';
 export 'src/remote.dart';
 
 /// What the host drew behind the Flutter view.

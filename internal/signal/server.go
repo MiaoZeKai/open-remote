@@ -60,6 +60,7 @@ type ServerConfig struct {
 	AdminWithout2FA bool
 	AdminEmails      []string
 	UpdatesDirectory string
+	ServerUpdate     ServerUpdateConfig
 	Compatibility    Compatibility
 	// FlutterWebDirectory optionally serves a separately built Flutter viewer.
 	// The embedded legacy client remains available at the root path.
@@ -100,6 +101,7 @@ type broker struct {
 	shareMu        sync.Mutex
 	shareCounts    map[string]int
 	adminCache     adminCacheState
+	serverUpdates  *serverUpdateChecker
 }
 
 type room struct {
@@ -166,6 +168,7 @@ func newServer(config ServerConfig) (http.Handler, *broker) {
 		started:        time.Now(),
 		sessions:       make(map[string]*activeSession),
 		deviceUpdates:  make(map[string]*deviceUpdate),
+		serverUpdates:  newServerUpdateChecker(config.ServerUpdate, config.Compatibility.ServerVersion),
 	}
 	if config.RelayStats != nil {
 		go b.pollRelay(*config.RelayStats)

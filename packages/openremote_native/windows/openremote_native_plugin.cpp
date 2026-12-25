@@ -436,6 +436,7 @@ OpenRemoteNativePlugin::OpenRemoteNativePlugin(flutter::PluginRegistrarWindows* 
       });
   remote_ = std::make_unique<RemoteChannel>(registrar);
   keyboard_ = std::make_unique<KeyboardHook>(registrar);
+  pointer_lock_ = std::make_unique<PointerLock>(registrar);
 }
 
 OpenRemoteNativePlugin::~OpenRemoteNativePlugin() {
@@ -459,6 +460,7 @@ OpenRemoteNativePlugin::~OpenRemoteNativePlugin() {
   if (drop_ole_initialized_) ::OleUninitialize();
   DetachCursorSubclass();
   cursor_cache_.Clear();
+  pointer_lock_.reset();
   keyboard_.reset();
   remote_.reset();
   if (proc_delegate_id_ >= 0) registrar_->UnregisterTopLevelWindowProcDelegate(proc_delegate_id_);
@@ -975,6 +977,9 @@ void OpenRemoteNativePlugin::HandleMethodCall(
             AttachCursorSubclass();
             active_remote_cursor_ = cursor;
             ::SetCursor(cursor);
+          } else if (active_remote_cursor_) {
+            active_remote_cursor_ = nullptr;
+            ::SetCursor(::LoadCursor(nullptr, IDC_ARROW));
           }
         }
       }

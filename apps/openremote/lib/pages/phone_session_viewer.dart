@@ -39,6 +39,7 @@ extension _SessionViewer on _PhoneSessionPageState {
     _remoteWindows.bind(null);
     _streamStalls.setMainVideoPaused(false);
     _hostSupports = null;
+    _hostNativeTouch = false;
     _securityPreferences.reset();
     _controlGranted = null;
     _keyboardFocus.unfocus();
@@ -255,6 +256,8 @@ extension _SessionViewer on _PhoneSessionPageState {
     final remote = _remote;
     if (remote == null || _assistPromptOpen) return;
     _assistPromptOpen = true;
+    _releaseAllInput();
+    _syncMobileInputState();
     final result = await showAssistCodePrompt(
       context,
       deviceName: widget.deviceName,
@@ -263,6 +266,7 @@ extension _SessionViewer on _PhoneSessionPageState {
       problem: problem,
     );
     _assistPromptOpen = false;
+    if (mounted) _syncMobileInputState();
     if (!mounted || result == null) return;
     final (code, save) = result;
     _remote = remote.withVerificationCode(code, save: save);
@@ -360,11 +364,13 @@ extension _SessionViewer on _PhoneSessionPageState {
             });
             _releaseAllInput();
             _setState(() => _phase = _recovery.active ? RemotePhase.switching : RemotePhase.connecting);
+            _syncMobileInputState();
           case 'connected':
             _displays.waitForList();
             if (_videoSize != null) {
               _recovery.end();
               _setState(() => _phase = RemotePhase.streaming);
+              _syncMobileInputState();
               _syncCursorVisibility();
             } else if (_phase == RemotePhase.connecting) {
               _setState(() => _phase = RemotePhase.preparingVideo);
@@ -396,6 +402,7 @@ extension _SessionViewer on _PhoneSessionPageState {
         if (wasSwitching && !grantedControl) {
           _showHint(S.of(context).switchToControlViewOnly);
         }
+        _syncMobileInputState();
         _syncCursorVisibility();
         _restoreSecurityPreferences();
       case 'video-size':
@@ -416,12 +423,16 @@ extension _SessionViewer on _PhoneSessionPageState {
           _phase = RemotePhase.streaming;
           _stats = nextStats;
         });
+        _syncMobileInputState();
         if (firstFrame) _syncCursorVisibility();
       case 'cursor-state':
         _receiveCursorShape(e['cursor']);
       case 'picture-in-picture':
-        _setState(() => _inPip = e['active'] == true);
+        final inPip = e['active'] == true;
+        if (inPip) _releaseAllInput();
+        _setState(() => _inPip = inPip);
         _streamStalls.check();
+        _syncMobileInputState();
       case 'route':
         _statsTracker.applyRoute(e);
       case 'video-adapted':
@@ -431,6 +442,13 @@ extension _SessionViewer on _PhoneSessionPageState {
       case 'quality-ready':
       case 'video-applied':
         final ready = e['kind'] == 'quality-ready';
+        if (ready) {
+          final supported = e['nativeTouch'] == true;
+          if (!supported && _nativeTouch.hasActive) {
+            _nativeTouch.cancelAll();
+          }
+          _hostNativeTouch = supported;
+        }
         _setState(() => _stats = applyQualityOrVideoEvent(_stats, e));
         if (ready) {
           _qualityReady = true;
@@ -604,6 +622,7 @@ extension _SessionViewer on _PhoneSessionPageState {
               : problem ?? switchError ?? rawError ?? '连接失败';
           _assistProblem = problem;
         });
+        _syncMobileInputState();
         if (problem != null) unawaited(_retryAssistCode(problem));
       case 'ended':
         _decodeNotice.dismiss();
@@ -612,6 +631,7 @@ extension _SessionViewer on _PhoneSessionPageState {
         _switchingWaitingApproval = false;
         _awdlNotice.close();
         _multiScreen.bind(null);
+        _hostNativeTouch = false;
         _releaseAllInput();
         _setCursorShape(null);
         _releaseRefreshRate();
@@ -619,6 +639,7 @@ extension _SessionViewer on _PhoneSessionPageState {
           if (_phase != RemotePhase.failed) _phase = RemotePhase.ended;
           _stopSessionMicrophone();
         });
+        _syncMobileInputState();
     }
     restoreDisplaysIfReady(
       _displays,

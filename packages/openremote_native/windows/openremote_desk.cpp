@@ -170,16 +170,31 @@ class InputThread {
     while (true) {
       EncodableMap next;
       bool unlock = false;
+      bool keep_alive = false;
       {
         std::unique_lock<std::mutex> lock(mutex_);
-        ready_.wait(lock, [this] { return stop_ || !queue_.empty(); });
+        const int wait_ms = input.NextTouchTimerMs();
+        if (wait_ms > 0) {
+          ready_.wait_for(lock, std::chrono::milliseconds(wait_ms), [this] { return stop_ || !queue_.empty(); });
+        } else {
+          ready_.wait(lock, [this] { return stop_ || !queue_.empty(); });
+        }
         if (stop_) return;
-        next = std::move(queue_.front().first);
-        unlock = queue_.front().second;
-        queue_.pop_front();
+        if (queue_.empty()) {
+          keep_alive = true;
+        } else {
+          next = std::move(queue_.front().first);
+          unlock = queue_.front().second;
+          queue_.pop_front();
+        }
       }
       if (!pipe_->Active()) return;
       AttachToInputDesktop();
+      if (keep_alive) {
+        input.KeepTouchAlive();
+        continue;
+      }
+      input.FlushTouchChordIfDue();
       if (unlock) {
         input.Release();
         auto result = remote_unlock::Run(next, [this] { return stop_.load() || !pipe_->Active(); });
@@ -273,6 +288,7 @@ int wmain(int argc, wchar_t** argv) {
   DeskLog("connected, input desktop " + InputDesktopName());
   pipe->Json({{V("kind"), V("desk-capabilities")},
               {V("protocol"), EncodableValue(2)}, {V("control"), EncodableValue(control)},
+              {V("nativeTouch"), EncodableValue(RemoteInput::NativeTouchSupported())},
               {V("displayTarget"), EncodableValue(true)}, {V("displaySwitch"), EncodableValue(true)},
               {V("sessionUnlock"), EncodableValue(unlock)}, {V("av1"), EncodableValue(true)},
               {V("bitrateConfirmation"), EncodableValue(true)}, {V("hevcColor"), EncodableValue(true)},

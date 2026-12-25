@@ -227,6 +227,7 @@ extension _SessionActions on _PhoneSessionPageState {
       Navigator.pop(panelContext);
     }
     _modalOpen = true;
+    _releaseAllInput();
     _syncMobileInputState();
     try {
       await Navigator.of(context).push(
@@ -248,6 +249,7 @@ extension _SessionActions on _PhoneSessionPageState {
   Future<void> _showAccessibilityDisclosure(BuildContext dialogContext) async {
     final s = S.of(dialogContext);
     _modalOpen = true;
+    _releaseAllInput();
     _syncMobileInputState();
     try {
       final proceed = await showOUDialog<bool>(

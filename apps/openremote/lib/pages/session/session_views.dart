@@ -93,13 +93,18 @@ Map<String, Object?>? viewportInput(
   WindowViewportState vp,
   Map<String, Object?> event,
 ) {
+  if (event['kind'] == 'move-relative' ||
+      event['atPointer'] == true ||
+      (event['kind'] == 'touch' && event['tc'] == true)) {
+    return event;
+  }
   if (vp.kind == ViewportKind.appWindow && vp.windowId != 0) {
     return {...event, 'targetWindow': vp.windowId, 'windowEpoch': vp.epoch};
   }
   if (vp.kind != ViewportKind.display || vp.displayId == null) return null;
   return {
     ...event,
-    if (event.containsKey('x')) ...{
+    if (event.containsKey('x') || event['kind'] == 'touch') ...{
       'targetDisplay': vp.displayId,
       'multiScreenEpoch': vp.epoch,
     },
@@ -139,6 +144,7 @@ class SessionEngineView extends StatefulWidget {
 class _SessionViewState extends State<SessionEngineView> {
   final full = ValueNotifier(false), maximized = ValueNotifier(false);
   final ball = GlobalKey(), network = GlobalKey(), mic = GlobalKey();
+  final pointerLockBanner = GlobalKey();
   final canvas = GlobalKey<SessionViewportCanvasState>();
   late final SessionCoordinator session = widget.coordinator;
   late final Listenable changes = Listenable.merge([
@@ -149,7 +155,7 @@ class _SessionViewState extends State<SessionEngineView> {
   _ViewClient? client;
   String? id;
   int? texture, windowId;
-  bool backdrop = false, menu = false;
+  bool backdrop = false, menu = false, menuOpen = false;
   bool? nativeVisible;
 
   @override
@@ -288,6 +294,11 @@ class _SessionViewState extends State<SessionEngineView> {
               hdrFloatingBallKey: ball,
               hdrNetworkOverlayKey: network,
               hdrMicrophoneButtonKey: mic,
+              onMenuOpenChanged: (value) {
+                if (mounted && menuOpen != value) {
+                  setState(() => menuOpen = value);
+                }
+              },
               onMenuMountedChanged: (value) {
                 if (mounted && menu != value) setState(() => menu = value);
               },
@@ -298,7 +309,7 @@ class _SessionViewState extends State<SessionEngineView> {
                 if (defaultTargetPlatform == TargetPlatform.windows) {
                   surface = WindowsHdrViewport(
                     visible: !menu && !vp.minimized && !vp.secureDesktop,
-                    exclusions: [ball, mic, network],
+                    exclusions: [ball, mic, network, pointerLockBanner],
                     onVisibility: (visible) {
                       if (nativeVisible == visible) return;
                       nativeVisible = visible;
@@ -313,6 +324,8 @@ class _SessionViewState extends State<SessionEngineView> {
                   shared: shared,
                   viewport: vp,
                   keyboard: session.keyboard,
+                  pointerLockBlocked: menuOpen || menu,
+                  pointerLockBannerKey: pointerLockBanner,
                   nativeViewOverride: surface,
                   inputSenderOverride: input,
                   onAppWindowFocus: vp.kind == ViewportKind.appWindow

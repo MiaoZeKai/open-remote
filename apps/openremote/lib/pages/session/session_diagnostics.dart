@@ -71,6 +71,7 @@ class SessionDiagnostics {
   void inputAttempt(String kind, bool enabled) {
     if (!const {
       'move',
+      'move-relative',
       'button',
       'click',
       'wheel',

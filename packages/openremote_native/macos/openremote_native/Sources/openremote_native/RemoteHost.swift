@@ -438,8 +438,16 @@ final class RemoteHostSession {
         injector?.releaseAll()
         ScreenLock.lockNow()
       } else {
-        if observeInput, let kind = input["kind"] as? String,
-          ["move", "move-relative", "click", "wheel", "key", "text"].contains(kind) {
+        let inKind = input["kind"] as? String ?? ""
+        let atPointer = input["atPointer"] as? Bool == true
+        if secondDisplay != nil && (inKind == "move-relative" || atPointer) {
+          break
+        }
+        if inKind == "move-relative" && captureMode != "control" {
+          break
+        }
+        if observeInput,
+          ["move", "move-relative", "click", "wheel", "key", "text"].contains(inKind) {
           receivedInput += 1
           if injector != nil { dispatchedInput += 1 }
         }
@@ -449,12 +457,13 @@ final class RemoteHostSession {
           guard info.exists else { break }
           let pid = info.pid > 0 ? info.pid : windowCapture.pid(for: wid)
           let targetRect = windowCapture.activeCanvasRect(for: wid) ?? info.frame
-          let inKind = input["kind"] as? String ?? ""
           if inKind == "click", input["down"] as? Bool == true {
-            let nx = min(max((input["x"] as? NSNumber)?.doubleValue ?? 0, 0), 1)
-            let ny = min(max((input["y"] as? NSNumber)?.doubleValue ?? 0, 0), 1)
-            let screenPt = CGPoint(x: targetRect.minX + nx * max(targetRect.width - 1, 0),
-                                   y: targetRect.minY + ny * max(targetRect.height - 1, 0))
+            let screenPt: CGPoint? = atPointer ? nil : {
+              let nx = min(max((input["x"] as? NSNumber)?.doubleValue ?? 0, 0), 1)
+              let ny = min(max((input["y"] as? NSNumber)?.doubleValue ?? 0, 0), 1)
+              return CGPoint(x: targetRect.minX + nx * max(targetRect.width - 1, 0),
+                             y: targetRect.minY + ny * max(targetRect.height - 1, 0))
+            }()
             _ = RemoteWindowCatalog.raiseWindow(windowID: wid, pid: pid, atScreenPoint: screenPt)
             Task { @MainActor [weak self] in self?.windowCapture.notifyWindowInteraction(windowID: wid) }
           } else if inKind == "key" || inKind == "text" {

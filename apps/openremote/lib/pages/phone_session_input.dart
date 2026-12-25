@@ -17,6 +17,42 @@ extension _SessionInput on _PhoneSessionPageState {
     if (position != null) _viewer?.input({'kind': 'move', ...position});
   }
 
+  void _resetRelativeMoveRemainder() => _relativeMoveAccumulator.reset();
+
+  void _sendMoveRelative(double dx, double dy) {
+    final enabled = _canControl;
+    _diagnostics?.inputAttempt('move-relative', enabled);
+    if (!enabled) return;
+    final steps = _relativeMoveAccumulator.push(dx, dy);
+    for (final step in steps) {
+      _viewer?.moveRelative(step.dx, step.dy);
+    }
+  }
+
+  Size _relativePointerReferenceSize(Rect base) {
+    final target = _multiScreen.merged?.bounds.size ?? _videoSize;
+    if (target != null && target.width > 0 && target.height > 0) {
+      return target;
+    }
+    return base.size;
+  }
+
+  void _releaseCapturedButtons() {
+    if (_capturedButtons == 0) return;
+    for (final (bit, button) in const [
+      (1, 0),
+      (2, 1),
+      (4, 2),
+      (8, 3),
+      (16, 4),
+    ]) {
+      if ((_capturedButtons & bit) != 0) {
+        _sendButton(button, down: false, source: 'captured');
+      }
+    }
+    _capturedButtons = 0;
+  }
+
   Map<String, Object>? _sessionPointer(
     Offset normalized, {
     bool release = false,
@@ -48,13 +84,22 @@ extension _SessionInput on _PhoneSessionPageState {
     int button, {
     required bool down,
     Object source = 'stage',
-    bool relative = false,
+    bool? relative,
     Offset? at,
   }) {
     final enabled = _canControl;
     _diagnostics?.inputAttempt('button', enabled);
     if (!enabled) return;
-    final position = _sessionPointer(at ?? _m.cursor, release: !down);
+    final useAtPointer =
+        (relative ?? (at == null && _useRelativeHostMouse)) &&
+        _remoteWindows.activeMobileStream == null;
+    final point = at ?? _m.cursor;
+    final position = useAtPointer
+        ? <String, Object>{
+            'x': point.dx.clamp(0.0, 1.0),
+            'y': point.dy.clamp(0.0, 1.0),
+          }
+        : _sessionPointer(point, release: !down);
     if (position == null) return;
     final holders = _heldButtons[button] ??= {};
     if (down) {
@@ -68,30 +113,44 @@ extension _SessionInput on _PhoneSessionPageState {
       ...position,
       'button': button,
       'down': down,
-      if (relative && _multiScreen.merged == null && _remoteWindows.activeMobileStream == null)
-        'atPointer': true,
+      if (useAtPointer) 'atPointer': true,
     });
   }
 
-  void _sendTapClick(int button, {Offset? at, bool relative = false}) {
+  void _sendTapClick(int button, {Offset? at, bool? relative}) {
     final enabled = _canControl;
     _diagnostics?.inputAttempt('click', enabled);
     if (!enabled) return;
+    final useRelative = relative ?? (at == null && _useRelativeHostMouse);
     final p = at ?? _m.cursor;
-    if (!relative) _sendMove(p);
-    _sendButton(button, down: true, source: 'tap', at: p, relative: relative);
-    _sendButton(button, down: false, source: 'tap', at: p, relative: relative);
+    if (!useRelative) _sendMove(p);
+    _sendButton(button, down: true, source: 'tap', at: p, relative: useRelative);
+    _sendButton(button, down: false, source: 'tap', at: p, relative: useRelative);
   }
 
-  void _sendWheel(int dx, int dy) {
+  void _sendWheel(int dx, int dy, {bool? relative}) {
     final enabled = _canControl;
     _diagnostics?.inputAttempt('wheel', enabled);
     if (!enabled) return;
     final cx = dx.clamp(-1200, 1200), cy = dy.clamp(-1200, 1200);
     if (cx == 0 && cy == 0) return;
-    final position = _sessionPointer(_m.cursor);
+    final useAtPointer =
+        (relative ?? _useRelativeHostMouse) &&
+        _remoteWindows.activeMobileStream == null;
+    final position = useAtPointer
+        ? <String, Object>{
+            'x': _m.cursor.dx.clamp(0.0, 1.0),
+            'y': _m.cursor.dy.clamp(0.0, 1.0),
+          }
+        : _sessionPointer(_m.cursor);
     if (position != null) {
-      _viewer?.input({'kind': 'wheel', ...position, 'dx': cx, 'dy': cy});
+      _viewer?.input({
+        'kind': 'wheel',
+        ...position,
+        'dx': cx,
+        'dy': cy,
+        if (useAtPointer) 'atPointer': true,
+      });
     }
   }
 
@@ -182,6 +241,7 @@ extension _SessionInput on _PhoneSessionPageState {
   }
 
   void _releaseAllInput() {
+    _nativeTouch.cancelAll();
     _heldButtons.clear();
     _heldKeys.clear();
     _hardwareButtons = 0;
@@ -192,6 +252,7 @@ extension _SessionInput on _PhoneSessionPageState {
     _touchDragging = false;
     _pointerDragging = false;
     _twoFingerTap.reset();
+    _relativeMoveAccumulator.reset();
     _mobileKeyPipeline.reset();
     _viewer?.releaseAll();
   }
@@ -330,6 +391,16 @@ extension _SessionInput on _PhoneSessionPageState {
   void _moveCursorByPixels(Offset delta, Rect viewport, Rect base) {
     if (base.isEmpty) return;
     const sensitivity = 1.4;
+    if (_useRelativeHostMouse) {
+      final ref = _relativePointerReferenceSize(base);
+      final scaleX = ref.width / (base.width * _zoom);
+      final scaleY = ref.height / (base.height * _zoom);
+      _sendMoveRelative(
+        delta.dx * sensitivity * scaleX,
+        delta.dy * sensitivity * scaleY,
+      );
+      return;
+    }
     _m.moveCursor(
       Offset(
         delta.dx * sensitivity / (base.width * _zoom),
@@ -344,8 +415,31 @@ extension _SessionInput on _PhoneSessionPageState {
   void _endPointerDrag() {
     if (!_pointerDragging) return;
     _pointerDragging = false;
+    _relativeMoveAccumulator.reset();
     _sendButton(0, down: false);
   }
+
+  void _setPointerCapturePaused(bool paused, {bool showToast = true}) {
+    _releaseAllInput();
+    final active = _immersiveMouse.setShortcutPaused(paused);
+    if (active == null) return;
+    if (!active) {
+      _setState(() => _resumeLockHintDismissed = false);
+    }
+    if (showToast && mounted) {
+      final s = S.of(context);
+      _showHint(
+        active ? s.immersiveMouseOnToast : s.immersiveMouseOffToast,
+      );
+    }
+  }
+
+  void _unlockPointerCapture() => _setPointerCapturePaused(true);
+
+  void _resumePointerCapture() => _setPointerCapturePaused(false);
+
+  void _togglePointerCapture() =>
+      _setPointerCapturePaused(!_immersiveMouse.shortcutPaused);
 
   KeyEventResult _onHardwareKey(FocusNode _, KeyEvent event) {
     if (!_live ||
@@ -400,14 +494,7 @@ extension _SessionInput on _PhoneSessionPageState {
     );
     switch (action) {
       case MobileToggleImmersiveMouse():
-        _releaseAllInput();
-        final active = _immersiveMouse.toggleByShortcut();
-        if (active != null && mounted) {
-          final s = S.of(context);
-          _showHint(
-            active ? s.immersiveMouseOnToast : s.immersiveMouseOffToast,
-          );
-        }
+        _togglePointerCapture();
       case MobileSendKey(code: final mapped, down: final isDown, repeat: final isRepeat):
         _holdKey(mapped, isDown, 'hardware', repeat: isRepeat);
       case MobileDropKey():
@@ -419,10 +506,18 @@ extension _SessionInput on _PhoneSessionPageState {
     if (!_live ||
         !_canControl ||
         !_m.forwardHardware ||
+        !_mobileInput.immersiveMouse ||
+        _immersiveMouse.shortcutPaused ||
+        !_appForeground ||
         _inPip ||
         _sidePanel ||
         _bottomSheetOpen ||
-        _modalOpen) {
+        _modalOpen ||
+        _assistPromptOpen ||
+        _vkMenuOpen ||
+        _vkEditing ||
+        _vkLibraryOpen ||
+        _keyboardFocus.hasFocus) {
       return;
     }
     if (raw is! Map) return;
@@ -433,25 +528,33 @@ extension _SessionInput on _PhoneSessionPageState {
     final dx = (raw['dx'] as num?)?.toDouble() ?? 0.0;
     final dy = (raw['dy'] as num?)?.toDouble() ?? 0.0;
     if (dx != 0.0 || dy != 0.0) {
-      final base = _lastBaseRect;
-      final viewport = _lastStageViewport;
-      final screenSize = !base.isEmpty
-          ? Size(base.width * _zoom, base.height * _zoom)
-          : (_pictureRect != null && !_pictureRect!.isEmpty
-                ? _pictureRect!.size
-                : const Size(1280, 720));
-      final next = applyRelativeMouseDelta(
-        currentCursor: _m.cursor,
-        deltaPx: Offset(dx, dy),
-        screenSize: screenSize,
-        sensitivity: _mobileInput.mouseSensitivity,
-      );
-      _m.cursor = next;
-      if (!base.isEmpty && !viewport.isEmpty) {
-        final nextPan = _panToRevealCursor(viewport, base);
-        if (nextPan != _pan) _setState(() => _pan = nextPan);
+      if (_useRelativeHostMouse) {
+        final s = _mobileInput.mouseSensitivity.clamp(
+          MobileInputSettings.minSensitivity,
+          MobileInputSettings.maxSensitivity,
+        );
+        _sendMoveRelative(dx * s, dy * s);
+      } else {
+        final base = _lastBaseRect;
+        final viewport = _lastStageViewport;
+        final screenSize = !base.isEmpty
+            ? Size(base.width * _zoom, base.height * _zoom)
+            : (_pictureRect != null && !_pictureRect!.isEmpty
+                  ? _pictureRect!.size
+                  : const Size(1280, 720));
+        final next = applyRelativeMouseDelta(
+          currentCursor: _m.cursor,
+          deltaPx: Offset(dx, dy),
+          screenSize: screenSize,
+          sensitivity: _mobileInput.mouseSensitivity,
+        );
+        _m.cursor = next;
+        if (!base.isEmpty && !viewport.isEmpty) {
+          final nextPan = _panToRevealCursor(viewport, base);
+          if (nextPan != _pan) _setState(() => _pan = nextPan);
+        }
+        _sendMove(next);
       }
-      _sendMove(next);
     }
 
     final hscroll = (raw['hscroll'] as num?)?.toDouble() ?? 0.0;
@@ -519,13 +622,98 @@ extension _SessionInput on _PhoneSessionPageState {
       final wasPressed = (_hardwareButtons & mask) != 0;
       final pressed = (now & mask) != 0;
       if (wasPressed != pressed) {
-        _sendButton(button, down: pressed, source: 'hardware');
+        _sendButton(button, down: pressed, source: 'hardware', relative: false);
       }
     }
     _hardwareButtons = now;
   }
 
-  bool get _canTapWithTwoFingers => _canControl && !_inPip && !_sidePanel;
+  ({Offset normalized, NativeTouchTarget target})? _resolveNativeTouchPoint(
+    Offset localPos,
+    Rect screen, {
+    bool release = false,
+  }) {
+    if (screen.isEmpty) return null;
+    final normalized = _stageToRemote(localPos, screen);
+    final win = _remoteWindows.activeMobileStream;
+    if (win != null) {
+      return (
+        normalized: normalized,
+        target: NativeTouchTarget(
+          targetWindow: win.windowId,
+          windowEpoch: win.epoch,
+        ),
+      );
+    }
+    final layout = _multiScreen.merged;
+    if (layout != null) {
+      final mapped = layout.pointer(
+        normalized,
+        const Rect.fromLTWH(0, 0, 1, 1),
+        release: release,
+      );
+      if (mapped == null) return null;
+      return (
+        normalized: Offset(
+          (mapped['x'] as num).toDouble(),
+          (mapped['y'] as num).toDouble(),
+        ),
+        target: NativeTouchTarget(
+          targetDisplay: mapped['targetDisplay'] as String?,
+          multiScreenEpoch: (mapped['multiScreenEpoch'] as num?)?.toInt() ?? 0,
+        ),
+      );
+    }
+    return (normalized: normalized, target: const NativeTouchTarget());
+  }
+
+  static bool _isTouchPointer(PointerEvent event) =>
+      event.kind == PointerDeviceKind.touch ||
+      event.kind == PointerDeviceKind.stylus;
+
+  void _onNativeTouchDown(PointerDownEvent event, Rect screen) {
+    final point = _resolveNativeTouchPoint(event.localPosition, screen);
+    if (point == null) return;
+    _diagnostics?.inputAttempt('touch', true);
+    _nativeTouch.handleDown(
+      pointer: event.pointer,
+      normalized: point.normalized,
+      target: point.target,
+    );
+  }
+
+  void _onNativeTouchMove(PointerMoveEvent event, Rect screen) {
+    final point = _resolveNativeTouchPoint(
+      event.localPosition,
+      screen,
+      release: true,
+    );
+    if (point == null) return;
+    _nativeTouch.handleMove(
+      pointer: event.pointer,
+      normalized: point.normalized,
+    );
+  }
+
+  void _onNativeTouchUp(
+    PointerEvent event,
+    Rect screen, {
+    required bool cancel,
+  }) {
+    final point = _resolveNativeTouchPoint(
+      event.localPosition,
+      screen,
+      release: true,
+    );
+    _nativeTouch.handleUp(
+      pointer: event.pointer,
+      normalized: point?.normalized ?? Offset.zero,
+      cancel: cancel,
+    );
+  }
+
+  bool get _canTapWithTwoFingers =>
+      _canControl && !_inPip && !_sidePanel && !_nativeTouchActive;
 
   Widget _trackStageGestures(
     Widget child, {
@@ -540,6 +728,13 @@ extension _SessionInput on _PhoneSessionPageState {
       onPointerMove: (event) {
         if (_acceptHardwareMouse(event)) {
           _updateHardwareMouse(event, screen);
+        } else if (_isTouchPointer(event) &&
+            (_nativeTouchActive || _nativeTouch.tracksPointer(event.pointer))) {
+          if (_nativeTouchActive) {
+            _onNativeTouchMove(event, screen);
+          } else {
+            _nativeTouch.cancelAll();
+          }
         } else {
           _twoFingerTap.move(event);
         }
@@ -553,7 +748,7 @@ extension _SessionInput on _PhoneSessionPageState {
         final delta = _trackpadRemainder - event.panDelta;
         final dx = delta.dx.round(), dy = delta.dy.round();
         _trackpadRemainder = delta - Offset(dx.toDouble(), dy.toDouble());
-        _sendWheel(dx, dy);
+        _sendWheel(dx, dy, relative: false);
       },
       onPointerPanZoomEnd: (_) => _trackpadRemainder = Offset.zero,
       onPointerSignal: (event) {
@@ -562,6 +757,7 @@ extension _SessionInput on _PhoneSessionPageState {
           _sendWheel(
             event.scrollDelta.dx.round(),
             event.scrollDelta.dy.round(),
+            relative: false,
           );
         }
       },
@@ -571,10 +767,15 @@ extension _SessionInput on _PhoneSessionPageState {
           return;
         }
         if (!_keyboardFocus.hasFocus) _hardwareFocus.requestFocus();
+        if (_nativeTouchActive && _isTouchPointer(event)) {
+          _onNativeTouchDown(event, screen);
+          return;
+        }
         final first = _stagePointers.isEmpty;
         if (first) {
           _stageHadMultiplePointers = false;
           _stageTouchOrigin = event.localPosition;
+          if (!_m.touchMode) _relativeMoveAccumulator.reset();
         }
         if (_canTapWithTwoFingers) {
           _twoFingerTap.down(event, first: first);
@@ -586,16 +787,36 @@ extension _SessionInput on _PhoneSessionPageState {
         }
       },
       onPointerUp: (event) {
-        if (_acceptHardwareMouse(event)) _updateHardwareMouse(event, screen);
+        if (_acceptHardwareMouse(event)) {
+          _updateHardwareMouse(event, screen);
+          return;
+        }
+        if (_nativeTouch.tracksPointer(event.pointer)) {
+          _onNativeTouchUp(event, screen, cancel: false);
+          return;
+        }
         if (!_stagePointers.remove(event.pointer)) return;
+        if (_stagePointers.isEmpty && !_m.touchMode) {
+          _relativeMoveAccumulator.reset();
+        }
         final center = _twoFingerTap.up(event, last: _stagePointers.isEmpty);
         if (center == null || !_canTapWithTwoFingers || screen.isEmpty) return;
-        if (_m.touchMode) _m.cursor = _stageToRemote(center, screen);
-        _sendTapClick(2);
+        if (_m.touchMode) {
+          final p = _stageToRemote(center, screen);
+          _m.cursor = p;
+          _sendTapClick(2, at: p);
+        } else {
+          _sendTapClick(2);
+        }
       },
       onPointerCancel: (event) {
+        if (_nativeTouch.tracksPointer(event.pointer)) {
+          _onNativeTouchUp(event, screen, cancel: true);
+          return;
+        }
         _stagePointers.remove(event.pointer);
         _twoFingerTap.reset();
+        _relativeMoveAccumulator.reset();
         _endPointerDrag();
       },
       child: holdDrag
@@ -615,6 +836,7 @@ extension _SessionInput on _PhoneSessionPageState {
                         }
                         ..onLongPressStart = (_) {
                           if (!_canControl || _stageHadMultiplePointers) return;
+                          _relativeMoveAccumulator.reset();
                           _pointerDragging = true;
                           _pointerDragOffset = Offset.zero;
                           _sendButton(0, down: true);

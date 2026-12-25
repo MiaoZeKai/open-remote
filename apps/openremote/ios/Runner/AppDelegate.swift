@@ -30,8 +30,10 @@ import UniformTypeIdentifiers
   private var sessionChannel: FlutterMethodChannel?
   private var gamepads: Gamepads?
   private var pointerCaptureDesired = false
+  private var pointerCaptureActive = false
+  private var appResigning = false
   private var peripheralObservers: [NSObjectProtocol] = []
-  private weak var attachedMouse: AnyObject?
+  private var attachedMice: [ObjectIdentifier: AnyObject] = [:]
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
@@ -61,6 +63,9 @@ import UniformTypeIdentifiers
         result(nil)
       case "setHardwareKeyboardCapture":
         self?.setHardwareKeyboardCapture(call.arguments as? Bool == true)
+        result(nil)
+      case "setNativeTouchActive":
+        self?.setNativeTouchActive(call.arguments as? Bool == true)
         result(nil)
       case "importTransferFiles":
         guard let self, let host = self.activeController, self.fileImport == nil else {
@@ -378,6 +383,36 @@ import UniformTypeIdentifiers
       .first
   }
 
+  private var rootWindowScene: UIWindowScene? {
+    if let scene = rootFlutterController?.view.window?.windowScene {
+      return scene
+    }
+    return UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .first { scene in
+        scene.windows.contains { $0.rootViewController is OpenRemoteViewController }
+      }
+  }
+
+  @available(iOS 14.0, *)
+  private var isSystemPointerLocked: Bool {
+    guard let scene = rootWindowScene,
+          scene.activationState == .foregroundActive,
+          let lockState = scene.pointerLockState else {
+      return false
+    }
+    return lockState.isLocked
+  }
+
+  private var isPointerCaptureActive: Bool {
+    guard pointerCaptureDesired && !appResigning else { return false }
+    if #available(iOS 14.0, *) {
+      let hasMouse = GCMouse.current != nil || !GCMouse.mice().isEmpty
+      return hasMouse && isSystemPointerLocked
+    }
+    return false
+  }
+
   private func detectKeyboardLayout(_ name: String?) -> String? {
     guard let lower = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !lower.isEmpty else {
       return nil
@@ -413,6 +448,7 @@ import UniformTypeIdentifiers
     }
     info["keyboards"] = keyboards
     info["mice"] = mice
+    info["pointerCaptured"] = isPointerCaptureActive
     return info
   }
 
@@ -430,20 +466,56 @@ import UniformTypeIdentifiers
       for name in [
         Notification.Name.GCMouseDidConnect,
         Notification.Name.GCMouseDidDisconnect,
+        Notification.Name.GCMouseDidBecomeCurrent,
         Notification.Name.GCKeyboardDidConnect,
         Notification.Name.GCKeyboardDidDisconnect,
       ] {
         let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
           guard let self else { return }
-          self.syncGCMouseHandlers()
+          self.syncPointerCaptureState()
           self.emitPeripheralsChanged()
         }
         peripheralObservers.append(token)
       }
+      let lockToken = center.addObserver(
+        forName: UIPointerLockState.didChangeNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] notification in
+        guard let self else { return }
+        if let notifiedScene = notification.userInfo?[UIPointerLockState.sceneUserInfoKey] as? UIWindowScene,
+           let rootScene = self.rootWindowScene,
+           notifiedScene !== rootScene {
+          return
+        }
+        self.syncPointerCaptureState()
+      }
+      peripheralObservers.append(lockToken)
     }
-    for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
+    for name in [
+      UIApplication.didBecomeActiveNotification,
+      UIScene.didActivateNotification,
+    ] {
+      let activeToken = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        guard let self else { return }
+        self.appResigning = false
+        if self.pointerCaptureDesired {
+          self.rootFlutterController?.setPointerLock(true)
+        }
+        self.syncPointerCaptureState()
+      }
+      peripheralObservers.append(activeToken)
+    }
+    for name in [
+      UIApplication.willResignActiveNotification,
+      UIApplication.didEnterBackgroundNotification,
+      UIScene.willDeactivateNotification,
+    ] {
       let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        self?.setPointerCapture(false)
+        guard let self else { return }
+        self.appResigning = true
+        self.rootFlutterController?.setPointerLock(false)
+        self.syncPointerCaptureState()
       }
       peripheralObservers.append(token)
     }
@@ -460,68 +532,94 @@ import UniformTypeIdentifiers
     }
   }
 
+  private func setNativeTouchActive(_ enabled: Bool) {
+    DispatchQueue.main.async { [weak self] in
+      self?.rootFlutterController?.setNativeTouchActive(enabled)
+    }
+  }
+
   private func setPointerCapture(_ enabled: Bool) {
     pointerCaptureDesired = enabled
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
-      self.rootFlutterController?.setPointerLock(enabled)
-      self.syncGCMouseHandlers()
-      var active = false
-      if #available(iOS 14.0, *) {
-        active = enabled && (GCMouse.current != nil || !GCMouse.mice().isEmpty)
-      }
-      self.sessionChannel?.invokeMethod("pointerCaptureChanged", arguments: active)
+      self.rootFlutterController?.setPointerLock(enabled && !self.appResigning)
+      self.syncPointerCaptureState(forceEmit: true)
     }
   }
 
-  private func syncGCMouseHandlers() {
+  private func syncPointerCaptureState(forceEmit: Bool = false) {
+    let active = isPointerCaptureActive
+    syncGCMouseHandlers(active: active)
+    if forceEmit || active != pointerCaptureActive {
+      pointerCaptureActive = active
+      sessionChannel?.invokeMethod("pointerCaptureChanged", arguments: active)
+    }
+  }
+
+  private func syncGCMouseHandlers(active: Bool) {
     guard #available(iOS 14.0, *) else { return }
-    if let prev = attachedMouse as? GCMouse, !pointerCaptureDesired || prev !== (GCMouse.current ?? GCMouse.mice().first) {
-      prev.mouseInput?.mouseMovedHandler = nil
-      prev.mouseInput?.scroll.valueChangedHandler = nil
-      prev.mouseInput?.leftButton.pressedChangedHandler = nil
-      prev.mouseInput?.rightButton?.pressedChangedHandler = nil
-      prev.mouseInput?.middleButton?.pressedChangedHandler = nil
-      if let aux = prev.mouseInput?.auxiliaryButtons {
-        for btn in aux { btn.pressedChangedHandler = nil }
+    let mice: [GCMouse]
+    if active {
+      var list = GCMouse.mice()
+      if let current = GCMouse.current, !list.contains(where: { $0 === current }) {
+        list.append(current)
       }
-      attachedMouse = nil
+      mice = list
+    } else {
+      mice = []
     }
-    guard pointerCaptureDesired, let mouse = GCMouse.current ?? GCMouse.mice().first,
-          let input = mouse.mouseInput else { return }
-    if attachedMouse === mouse { return }
-    attachedMouse = mouse
-    input.mouseMovedHandler = { [weak self] _, dx, dy in
-      guard let self, self.pointerCaptureDesired else { return }
-      // GCMouse uses Y-up coordinates; invert dy to screen Y-down.
-      let payload: [String: Any] = ["dx": Double(dx), "dy": Double(-dy)]
-      DispatchQueue.main.async {
-        self.sessionChannel?.invokeMethod("capturedPointer", arguments: payload)
+    let keep = Set(mice.map { ObjectIdentifier($0) })
+    for (id, raw) in attachedMice where !keep.contains(id) {
+      if let prev = raw as? GCMouse {
+        prev.mouseInput?.mouseMovedHandler = nil
+        prev.mouseInput?.scroll.valueChangedHandler = nil
+        prev.mouseInput?.leftButton.pressedChangedHandler = nil
+        prev.mouseInput?.rightButton?.pressedChangedHandler = nil
+        prev.mouseInput?.middleButton?.pressedChangedHandler = nil
+        if let aux = prev.mouseInput?.auxiliaryButtons {
+          for btn in aux { btn.pressedChangedHandler = nil }
+        }
       }
+      attachedMice.removeValue(forKey: id)
     }
-    input.scroll.valueChangedHandler = { [weak self] _, xValue, yValue in
-      guard let self, self.pointerCaptureDesired else { return }
-      if xValue == 0 && yValue == 0 { return }
-      let payload: [String: Any] = ["hscroll": Double(xValue), "vscroll": Double(yValue)]
-      DispatchQueue.main.async {
-        self.sessionChannel?.invokeMethod("capturedPointer", arguments: payload)
-      }
-    }
-    func bindButton(_ button: GCControllerButtonInput?, index: Int) {
-      button?.pressedChangedHandler = { [weak self] _, _, pressed in
-        guard let self, self.pointerCaptureDesired else { return }
-        let payload: [String: Any] = ["button": index, "down": pressed]
+    guard active else { return }
+    for mouse in mice {
+      let id = ObjectIdentifier(mouse)
+      if attachedMice[id] != nil { continue }
+      guard let input = mouse.mouseInput else { continue }
+      attachedMice[id] = mouse
+      input.mouseMovedHandler = { [weak self] _, dx, dy in
+        // GCMouse uses Y-up coordinates; invert dy to screen Y-down.
+        let payload: [String: Any] = ["dx": Double(dx), "dy": Double(-dy)]
         DispatchQueue.main.async {
+          guard let self, self.isPointerCaptureActive else { return }
           self.sessionChannel?.invokeMethod("capturedPointer", arguments: payload)
         }
       }
-    }
-    bindButton(input.leftButton, index: 0)
-    bindButton(input.middleButton, index: 1)
-    bindButton(input.rightButton, index: 2)
-    if let aux = input.auxiliaryButtons {
-      if aux.count > 0 { bindButton(aux[0], index: 3) }
-      if aux.count > 1 { bindButton(aux[1], index: 4) }
+      input.scroll.valueChangedHandler = { [weak self] _, xValue, yValue in
+        if xValue == 0 && yValue == 0 { return }
+        let payload: [String: Any] = ["hscroll": Double(xValue), "vscroll": Double(yValue)]
+        DispatchQueue.main.async {
+          guard let self, self.isPointerCaptureActive else { return }
+          self.sessionChannel?.invokeMethod("capturedPointer", arguments: payload)
+        }
+      }
+      func bindButton(_ button: GCControllerButtonInput?, index: Int) {
+        button?.pressedChangedHandler = { [weak self] _, _, pressed in
+          let payload: [String: Any] = ["button": index, "down": pressed]
+          DispatchQueue.main.async {
+            guard let self, self.isPointerCaptureActive else { return }
+            self.sessionChannel?.invokeMethod("capturedPointer", arguments: payload)
+          }
+        }
+      }
+      bindButton(input.leftButton, index: 0)
+      bindButton(input.middleButton, index: 1)
+      bindButton(input.rightButton, index: 2)
+      if let aux = input.auxiliaryButtons {
+        if aux.count > 0 { bindButton(aux[0], index: 3) }
+        if aux.count > 1 { bindButton(aux[1], index: 4) }
+      }
     }
   }
 
@@ -541,6 +639,7 @@ import UniformTypeIdentifiers
 final class OpenRemoteViewController: FlutterViewController {
   private var pointerLockEnabled = false
   private var hardwareKeyCapture = false
+  private var nativeTouchActive = false
   private var lastPressAt: TimeInterval = 0
   var onFallbackKeyTap: ((String) -> Void)?
 
@@ -548,10 +647,37 @@ final class OpenRemoteViewController: FlutterViewController {
     pointerLockEnabled
   }
 
+  override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+    nativeTouchActive ? .all : super.preferredScreenEdgesDeferringSystemGestures
+  }
+
+  override var editingInteractionConfiguration: UIEditingInteractionConfiguration {
+    nativeTouchActive ? .none : super.editingInteractionConfiguration
+  }
+
+  func setNativeTouchActive(_ enabled: Bool) {
+    guard nativeTouchActive != enabled else { return }
+    nativeTouchActive = enabled
+    if enabled {
+      view.isMultipleTouchEnabled = true
+    }
+    setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+  }
+
   func setPointerLock(_ enabled: Bool) {
-    guard pointerLockEnabled != enabled else { return }
+    let changed = pointerLockEnabled != enabled
     pointerLockEnabled = enabled
     if #available(iOS 14.0, *) {
+      let locked = view.window?.windowScene?.pointerLockState?.isLocked == true
+      if changed || (enabled && !locked) {
+        setNeedsUpdateOfPrefersPointerLocked()
+      }
+    }
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    if #available(iOS 14.0, *), pointerLockEnabled {
       setNeedsUpdateOfPrefersPointerLocked()
     }
   }

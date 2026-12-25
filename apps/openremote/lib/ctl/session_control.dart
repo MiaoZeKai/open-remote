@@ -53,6 +53,24 @@ abstract interface class CtlScreen {
   String? setDisplayTiming(int width, int height, int refreshMilliHz);
 }
 
+/// Optional desktop mouse-mode and pointer-lock control interface exposed by
+/// [RemoteScreenState] for `open-remote ctl`.
+abstract interface class CtlDesktopMouse {
+  bool get ctlLocalCursor;
+  bool get ctlPointerLocked;
+  void setCtlLocalCursor(bool local);
+  Future<bool> setCtlPointerLocked(bool locked);
+}
+
+/// Optional desktop native multi-touch control interface exposed by
+/// [RemoteScreenState] for `open-remote ctl`.
+abstract interface class CtlDesktopTouch {
+  bool get ctlHostNativeTouch;
+  bool get ctlNativeTouch;
+  int get ctlActiveTouchCount;
+  void setCtlNativeTouch(bool enabled);
+}
+
 /// The remote sessions running in this Flutter engine, for `open-remote ctl`.
 ///
 /// Every engine has its own registry: on macOS each session window is a
@@ -459,6 +477,36 @@ class SessionControl {
           viewer.input(e.cast<String, Object?>());
         }
         return {'sent': events.length};
+      case 'session.mouse':
+        if (s is! CtlDesktopMouse) throw CtlError('当前界面不支持桌面鼠标模式控制');
+        final mouse = s as CtlDesktopMouse;
+        if (args.containsKey('localCursor')) {
+          final value = args['localCursor'];
+          if (value is! bool) throw CtlError('无效的 localCursor 参数');
+          mouse.setCtlLocalCursor(value);
+        }
+        if (args.containsKey('locked')) {
+          final value = args['locked'];
+          if (value is! bool) throw CtlError('无效的 locked 参数');
+          await mouse.setCtlPointerLocked(value);
+        }
+        return {
+          'localCursor': mouse.ctlLocalCursor,
+          'pointerLocked': mouse.ctlPointerLocked,
+        };
+      case 'session.touch':
+        if (s is! CtlDesktopTouch) throw CtlError('当前界面不支持桌面原生触控控制');
+        final touch = s as CtlDesktopTouch;
+        if (args.containsKey('enabled')) {
+          final value = args['enabled'];
+          if (value is! bool) throw CtlError('无效的 enabled 参数');
+          touch.setCtlNativeTouch(value);
+        }
+        return {
+          'hostNativeTouch': touch.ctlHostNativeTouch,
+          'nativeTouch': touch.ctlNativeTouch,
+          'activeCount': touch.ctlActiveTouchCount,
+        };
       case 'session.screenshot':
         final viewer = _streaming(s).viewer!;
         try {

@@ -202,6 +202,7 @@ type hostSession struct {
 	qualityOpen         bool
 	qualityReady        bool
 	videoFormatReady    bool
+	nativeTouch         bool
 	videoState          hostio.QualityMessage
 	activeFPS           int
 	pendingVideo        *hostio.QualityMessage

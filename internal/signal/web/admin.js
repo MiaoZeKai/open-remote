@@ -17,6 +17,7 @@ let tab = "overview";
 let accountOffset = 0;
 let deviceOffset = 0;
 let eventOffset = 0;
+let latestServerUpdate = null;
 const pageLimit = 50;
 const eventLimit = 50;
 
@@ -120,6 +121,7 @@ function emptyRow(tbody, columns, message) {
 function showSignIn(message = "") {
   $("#create-account").close();
   $("#manage-account").close();
+  $("#server-update-dialog").close();
   $("#app").hidden = true;
   // A signed-out page must not retain IP rows or filters in the DOM.
   accountRequest++;
@@ -128,11 +130,15 @@ function showSignIn(message = "") {
   eventRequest++;
   sessionIP = "";
   pendingRows = null;
+  latestServerUpdate = null;
   accountOffset = 0;
   deviceOffset = 0;
   eventOffset = 0;
   for (const name of Object.keys(columns)) $("#" + name).replaceChildren();
   $("#client-versions").replaceChildren();
+  $("#server-update").replaceChildren();
+  $("#server-update").hidden = true;
+  $("#overview-update-dot").hidden = true;
   for (const input of document.querySelectorAll(".filters input")) input.value = "";
   for (const select of document.querySelectorAll(".filters select")) select.value = "";
   for (const id of ["#accounts-page", "#devices-page", "#page"]) $(id).textContent = "";
@@ -395,6 +401,7 @@ async function show(next, automatic = false) {
   for (const panel of document.querySelectorAll("[data-panel]")) panel.hidden = panel.dataset.panel !== tab;
   $("#title").textContent = titles[tab];
   $("#new-account").hidden = tab !== "accounts";
+  syncUpdateNavDot();
   setStatus("");
   try {
     await loaders[tab](automatic);
@@ -490,11 +497,250 @@ function stat(label, value, small = false) {
 
 const smtpNames = {smtp: "已配置", log: "未配置（验证码写入日志）", none: "未配置"};
 
-function renderClientVersions(versions, serverVersion) {
+function safeHttpsUrl(raw) {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(String(raw).trim());
+    return parsed.protocol === "https:" && parsed.hostname ? parsed.toString() : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function appendInlineMarkdown(parent, text) {
+  const tokenRe = /`([^`]+)`|!\[([^\]]*)\]\(([^)\n]+)\)|\[([^\]]+)\]\(([^)\n]+)\)|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|~~([^~\n]+)~~|(https:\/\/[^\s<>)\]]+)/g;
+  let cursor = 0;
+  for (const m of text.matchAll(tokenRe)) {
+    if (m.index > cursor) parent.append(document.createTextNode(text.slice(cursor, m.index)));
+    if (m[1] !== undefined) {
+      parent.append(el("code", {}, m[1]));
+    } else if (m[2] !== undefined) {
+      if (m[2]) parent.append(document.createTextNode(m[2]));
+    } else if (m[4] !== undefined) {
+      const href = safeHttpsUrl(m[5]);
+      if (href) {
+        const a = el("a", {href, target: "_blank", rel: "noreferrer"});
+        appendInlineMarkdown(a, m[4]);
+        parent.append(a);
+      } else {
+        appendInlineMarkdown(parent, m[4]);
+      }
+    } else if (m[6] !== undefined) {
+      const strong = el("strong");
+      appendInlineMarkdown(strong, m[6]);
+      parent.append(strong);
+    } else if (m[7] !== undefined) {
+      const em = el("em");
+      appendInlineMarkdown(em, m[7]);
+      parent.append(em);
+    } else if (m[8] !== undefined) {
+      const del = el("del");
+      appendInlineMarkdown(del, m[8]);
+      parent.append(del);
+    } else if (m[9] !== undefined) {
+      let rawUrl = m[9];
+      let suffix = "";
+      while (/[.,;:!?。，；！？）)】》]$/.test(rawUrl)) {
+        suffix = rawUrl.slice(-1) + suffix;
+        rawUrl = rawUrl.slice(0, -1);
+      }
+      const href = safeHttpsUrl(rawUrl);
+      if (href) parent.append(el("a", {href, target: "_blank", rel: "noreferrer"}, rawUrl));
+      else parent.append(document.createTextNode(rawUrl));
+      if (suffix) parent.append(document.createTextNode(suffix));
+    }
+    cursor = m.index + m[0].length;
+  }
+  if (cursor < text.length) parent.append(document.createTextNode(text.slice(cursor)));
+}
+
+function renderMarkdown(container, raw) {
+  container.replaceChildren();
+  const lines = String(raw || "").replace(/\r\n?/g, "\n").split("\n");
+  const isBlockStart = (line) =>
+    /^ {0,3}(`{3,}|~{3,})/.test(line) ||
+    /^ {0,3}<!--.*-->\s*$/.test(line) ||
+    /^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/.test(line) ||
+    /^ {0,3}#{1,6}\s+/.test(line) ||
+    /^ {0,3}>\s?/.test(line) ||
+    /^ *[-*+]\s+/.test(line) ||
+    /^ *\d+[.)]\s+/.test(line);
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim() || /^ {0,3}<!--.*-->\s*$/.test(line)) { i++; continue; }
+    const fence = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (fence) {
+      const closeRe = new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}\\s*$`);
+      i++;
+      const codeLines = [];
+      while (i < lines.length && !closeRe.test(lines[i])) { codeLines.push(lines[i]); i++; }
+      if (i < lines.length) i++;
+      container.append(el("pre", {}, el("code", {}, codeLines.join("\n"))));
+      continue;
+    }
+    if (/^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/.test(line)) {
+      container.append(el("hr"));
+      i++;
+      continue;
+    }
+    const heading = line.match(/^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$/);
+    if (heading) {
+      const h = el("h3");
+      appendInlineMarkdown(h, heading[1]);
+      container.append(h);
+      i++;
+      continue;
+    }
+    if (/^ {0,3}>\s?/.test(line)) {
+      const qLines = [];
+      while (i < lines.length && /^ {0,3}>\s?/.test(lines[i])) {
+        qLines.push(lines[i].replace(/^ {0,3}>\s?/, ""));
+        i++;
+      }
+      const bq = el("blockquote");
+      appendInlineMarkdown(bq, qLines.join("\n").trim());
+      container.append(bq);
+      continue;
+    }
+    if (/^ *[-*+]\s+/.test(line)) {
+      const ul = el("ul");
+      while (i < lines.length && /^ *[-*+]\s+/.test(lines[i])) {
+        const li = el("li");
+        appendInlineMarkdown(li, lines[i].replace(/^ *[-*+]\s+/, "").trim());
+        ul.append(li);
+        i++;
+      }
+      container.append(ul);
+      continue;
+    }
+    if (/^ *\d+[.)]\s+/.test(line)) {
+      const ol = el("ol");
+      while (i < lines.length && /^ *\d+[.)]\s+/.test(lines[i])) {
+        const li = el("li");
+        appendInlineMarkdown(li, lines[i].replace(/^ *\d+[.)]\s+/, "").trim());
+        ol.append(li);
+        i++;
+      }
+      container.append(ol);
+      continue;
+    }
+    const paraLines = [];
+    while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) {
+      paraLines.push(lines[i].trimRight());
+      i++;
+    }
+    if (paraLines.length) {
+      const joined = paraLines.join("\n");
+      const standaloneBold = joined.match(/^\*\*([^*\n]+)\*\*$/);
+      if (standaloneBold) {
+        container.append(el("p", {class: "md-section"}, standaloneBold[1]));
+      } else {
+        const p = el("p");
+        paraLines.forEach((part, idx) => {
+          if (idx > 0) p.append(el("br"));
+          appendInlineMarkdown(p, part);
+        });
+        container.append(p);
+      }
+    }
+  }
+}
+
+function summaryFromNotes(notes) {
+  const lines = String(notes || "").replace(/\r\n?/g, "\n").split("\n");
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || /^<!--.*-->$/.test(line) || /^(`{3,}|~{3,})/.test(line)) continue;
+    const plain = line
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/^[-*+]\s+/, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[*_`~]/g, "")
+      .trim();
+    if (plain) return plain.length > 140 ? plain.slice(0, 140) + "…" : plain;
+  }
+  return "";
+}
+
+function displayVersion(ver) {
+  if (!ver) return "";
+  return /^[0-9]+\.[0-9]+\.[0-9]+$/.test(ver) ? "v" + ver : ver;
+}
+
+function syncUpdateNavDot() {
+  const dot = $("#overview-update-dot");
+  if (!dot) return;
+  dot.hidden = !(latestServerUpdate && latestServerUpdate.updateAvailable && tab !== "overview");
+}
+
+function openServerUpdateDialog(info) {
+  if (!info || !info.latestVersion) return;
+  const dialog = $("#server-update-dialog");
+  $("#update-dialog-title").textContent = "发现服务端新版本 " + displayVersion(info.latestVersion);
+  const parts = [];
+  if (info.currentVersion) parts.push("当前运行 " + displayVersion(info.currentVersion));
+  if (info.checkedAt) parts.push("检查于 " + formatTime(info.checkedAt));
+  $("#update-dialog-sub").textContent = parts.join(" · ");
+  const notesBox = $("#update-dialog-notes");
+  if (info.notes && info.notes.trim()) renderMarkdown(notesBox, info.notes);
+  else notesBox.replaceChildren(el("p", {}, "暂无更新说明。"));
+  const link = $("#update-dialog-link");
+  const href = safeHttpsUrl(info.releaseUrl);
+  link.hidden = !href;
+  if (href) link.setAttribute("href", href);
+  dialog.showModal();
+}
+
+$("#close-update-x").addEventListener("click", () => $("#server-update-dialog").close());
+$("#close-update-dialog").addEventListener("click", () => $("#server-update-dialog").close());
+$("#server-update-dialog").addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) event.currentTarget.close();
+});
+
+function renderServerUpdateBanner(info) {
+  latestServerUpdate = info || null;
+  syncUpdateNavDot();
+  const box = $("#server-update");
+  if (!info || !info.updateAvailable) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const summary = summaryFromNotes(info.notes);
+  const href = safeHttpsUrl(info.releaseUrl);
+  const actions = el("div", {class: "update-banner-actions"},
+    el("button", {type: "button", class: "ghost small", onclick: () => openServerUpdateDialog(info)}, "查看更新说明"),
+    href ? el("a", {class: "button-link small", href, target: "_blank", rel: "noreferrer"}, "前往发布页") : null
+  );
+  const title = info.currentVersion
+    ? `服务端 ${displayVersion(info.currentVersion)} → ${displayVersion(info.latestVersion)}`
+    : `服务端新版本 ${displayVersion(info.latestVersion)}`;
+  const main = el("div", {class: "update-banner-main"},
+    el("div", {class: "update-banner-head"},
+      el("span", {class: "update-banner-badge"}, "发现新版本"),
+      el("span", {class: "update-banner-title"}, title)
+    ),
+    summary ? el("p", {class: "update-banner-summary"}, summary) : null
+  );
+  box.replaceChildren(main, actions);
+  box.hidden = false;
+}
+
+function renderClientVersions(versions, serverVersion, updateInfo) {
   const box = $("#client-versions");
   const list = Array.isArray(versions) ? versions : [];
+  let serverLabel = serverVersion ? "服务端 " + displayVersion(serverVersion) : "";
+  if (serverLabel && updateInfo) {
+    if (updateInfo.updateAvailable && updateInfo.latestVersion) {
+      serverLabel += `（有新版 ${displayVersion(updateInfo.latestVersion)}）`;
+    } else if (updateInfo.status === "current") {
+      serverLabel += "（已是最新）";
+    }
+  }
   const note = [
-    serverVersion ? "服务端 " + serverVersion : "",
+    serverLabel,
     "按已绑定在线设备统计（网页与配对码连接暂不计入）"
   ].filter(Boolean).join(" · ");
   const header = el("div", {class: "version-head"},
@@ -570,7 +816,8 @@ const loaders = {
       stat("TURN 中继", data.turn ? "已配置" : "未配置", true),
       stat("邮件（SMTP）", smtpNames[data.smtp] || data.smtp, true)
     );
-    renderClientVersions(data.clientVersions, data.serverVersion);
+    renderServerUpdateBanner(data.serverUpdate);
+    renderClientVersions(data.clientVersions, data.serverVersion, data.serverUpdate);
   },
 
   async accounts(automatic = false) {
@@ -748,6 +995,60 @@ const loaders = {
 
   async config() {
     const c = await api("/admin/api/config");
+    const update = c.serverUpdate || {enabled: false, status: "disabled"};
+    latestServerUpdate = update;
+    syncUpdateNavDot();
+    const versionNote = !update.enabled
+      ? "已通过 -check-updates=false 关闭自动检查"
+      : update.checkedAt
+        ? `上次检查：${formatTime(update.checkedAt)} · 只拉取公开签名清单，不上报实例信息`
+        : "只拉取公开签名清单，不上报实例信息";
+    const versionBadge = update.status === "available"
+      ? el("span", {class: "tag accent"}, "有新版 " + displayVersion(update.latestVersion))
+      : update.status === "current"
+        ? el("span", {class: "tag on"}, "已是最新")
+        : update.status === "checking"
+          ? el("span", {class: "tag"}, "检查中…")
+          : update.status === "unavailable"
+            ? el("span", {class: "tag warn"}, "暂时无法连接更新源")
+            : update.status === "unknown_version"
+              ? el("span", {class: "tag"}, update.latestVersion ? "最新 " + displayVersion(update.latestVersion) : "未设置语义版本")
+              : el("span", {class: "tag"}, "已关闭自动检查");
+    const versionActions = [];
+    if (update.updateAvailable) {
+      versionActions.push(el("button", {type: "button", class: "small ghost", onclick: () => openServerUpdateDialog(update)}, "查看更新"));
+    }
+    if (update.enabled) {
+      const checkBtn = el("button", {
+        type: "button",
+        class: "small ghost",
+        onclick: async () => {
+          checkBtn.disabled = true;
+          checkBtn.textContent = "检查中…";
+          try {
+            const fresh = await api("/admin/api/update-check", {method: "POST"});
+            renderServerUpdateBanner(fresh);
+            await loaders.config();
+            if (fresh.status === "available") setStatus("发现服务端新版本 " + displayVersion(fresh.latestVersion), true);
+            else if (fresh.status === "current") setStatus("服务端已是最新版本", true);
+            else if (fresh.status === "unavailable") setStatus("暂时无法访问更新源");
+          } catch (error) {
+            setStatus(error.message);
+          } finally {
+            checkBtn.disabled = false;
+          }
+        }
+      }, update.status === "unavailable" ? "重试" : "重新检查");
+      versionActions.push(checkBtn);
+    }
+    const versionRow = [
+      el("span", {}, "服务端版本", el("small", {class: "policy-note"}, versionNote)),
+      el("div", {class: "version-config-dd"},
+        el("span", {}, c.serverVersion ? displayVersion(c.serverVersion) : "未设置"),
+        versionBadge,
+        ...versionActions
+      )
+    ];
     const rows = [
       policyRow("registration", "允许新用户注册",
         c.smtp !== "smtp" ? "请先配置 SMTP 邮件服务，才能通过邮箱验证账号。" : "关闭后仅受邀用户可注册。已有账号仍可登录和找回密码。",
@@ -756,7 +1057,7 @@ const loaders = {
         "默认关闭。关闭后已有壁纸仍可读取和删除，不影响局域网配对。",
         c.wallpaperUploadEnabled === true, "已允许上传壁纸缩略图", "已停止接收新壁纸，已有壁纸保留",
         "开启后，已登录的桌面客户端可能自动上传壁纸缩略图供同账号设备查看。请确认已告知用户并取得授权。"),
-      ["服务端版本", c.serverVersion || "未设置"],
+      versionRow,
       ["最低主控版本", c.minimumController || "不限制"],
       ["最低被控版本", c.minimumHost ? c.minimumHost + (c.forceHostUpdate ? "（开启强制更新）" : "") : "不限制"],
       ["后台强制两步验证（admin-require-2fa）", c.adminRequire2FA ? "是" : "否"],

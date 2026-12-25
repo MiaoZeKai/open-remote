@@ -246,6 +246,7 @@ func (b *broker) registerAdmin(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{"user": id.User, "auditDays": b.config.Accounts.retentionDays()})
 	}))
 	mux.HandleFunc("GET /admin/api/overview", b.adminHandler(b.adminOverview))
+	mux.HandleFunc("POST /admin/api/update-check", b.adminHandler(b.adminUpdateCheck))
 	mux.HandleFunc("GET /admin/api/config", b.adminHandler(b.adminConfig))
 	mux.HandleFunc("PUT /admin/api/config/registration", b.adminHandler(b.adminRegistration))
 	mux.HandleFunc("PUT /admin/api/config/wallpaper-upload", b.adminHandler(b.adminWallpaperUpload))
@@ -342,7 +343,12 @@ func (b *broker) adminOverview(w http.ResponseWriter, _ *http.Request, _ identit
 		"started": b.started.Unix(), "uptime": int64(time.Since(b.started) / time.Second),
 		"turn": len(b.turnURLs()) > 0, "smtp": b.smtpMode(),
 		"serverVersion": b.config.Compatibility.ServerVersion, "clientVersions": clientVersions,
+		"serverUpdate": b.serverUpdates.snapshot(),
 	})
+}
+
+func (b *broker) adminUpdateCheck(w http.ResponseWriter, r *http.Request, _ identity) {
+	writeJSON(w, 200, b.serverUpdates.checkNow(r.Context()))
 }
 
 func (b *broker) turnURLs() []string {
@@ -391,7 +397,7 @@ func (b *broker) smtpMode() string {
 func (b *broker) adminConfig(w http.ResponseWriter, _ *http.Request, _ identity) {
 	c := b.config.Compatibility
 	writeJSON(w, 200, map[string]any{
-		"serverVersion": c.ServerVersion, "minimumController": c.MinimumController, "minimumHost": c.MinimumHost, "forceHostUpdate": c.ForceHostUpdate,
+		"serverVersion": c.ServerVersion, "serverUpdate": b.serverUpdates.snapshot(), "minimumController": c.MinimumController, "minimumHost": c.MinimumHost, "forceHostUpdate": c.ForceHostUpdate,
 		"relayOnly": b.config.RelayOnly, "relayDisabled": b.config.RelayDisabled, "adminRequire2FA": !b.config.AdminWithout2FA, "relayVideoBitrate": b.config.RelayVideoBitrate,
 		"maxSession": int64(b.config.MaxSession / time.Second), "turnURLs": b.turnURLs(), "stunURLs": b.stunURLs(),
 		"smtp": b.smtpMode(), "accountLimit": b.config.Accounts.maxAccounts, "deviceLimit": MaxAccountDevices,

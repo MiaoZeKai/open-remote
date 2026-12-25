@@ -830,6 +830,17 @@ class _OperationsSheet extends StatelessWidget {
                 ? (value) => m.updateOptions(() => m.touchMode = value)
                 : null,
           ),
+          if (m.touchMode && session._hostSupportsNativeTouch) ...[
+            const _GlassDivider(indent: _inset),
+            toggle(
+              s.nativeMultiTouch,
+              m.nativeTouch,
+              controlsEnabled
+                  ? (value) => m.updateOptions(() => m.nativeTouch = value)
+                  : null,
+              detail: s.nativeMultiTouchHint,
+            ),
+          ],
           if (!m.touchMode) ...[
             choice<bool>(
               m.drawCursorLocally,
@@ -1536,7 +1547,7 @@ class _OperationsSheet extends StatelessWidget {
       ],
       _SessionPanel.peripheralsMouse => [
         group([
-          if (session._peripherals.value.hasMouse)
+          if (session._peripherals.value.hasMouse) ...[
             for (final mouse in session._peripherals.value.mice)
               row(
                 mouse.name,
@@ -1544,10 +1555,31 @@ class _OperationsSheet extends StatelessWidget {
                 text: session._mobileInput.immersiveMouse
                     ? (session._immersiveMouse.shortcutPaused
                           ? s.immersiveMousePaused
-                          : s.immersiveMouseLocked)
+                          : session._immersiveMouse.isEffectivelyLocked
+                          ? s.immersiveMouseLocked
+                          : s.immersiveMouseNotLocked)
                     : null,
-              )
-          else
+              ),
+            if (session._immersiveMouse.canToggle &&
+                (session._immersiveMouse.shortcutPaused ||
+                    session._immersiveMouse.isEffectivelyLocked))
+              row(
+                session._immersiveMouse.shortcutPaused
+                    ? s.immersiveMouseResumeAction
+                    : s.immersiveMousePauseAction,
+                icon: session._immersiveMouse.shortcutPaused
+                    ? Icons.lock_outline_rounded
+                    : Icons.lock_open_rounded,
+                isAction: true,
+                onTap: () {
+                  if (session._immersiveMouse.shortcutPaused) {
+                    session._resumePointerCapture();
+                  } else {
+                    session._unlockPointerCapture();
+                  }
+                },
+              ),
+          ] else
             Padding(
               key: const ValueKey('peripherals-mouse-empty'),
               padding: const EdgeInsets.symmetric(
@@ -1876,6 +1908,12 @@ class _OperationsSheet extends StatelessWidget {
             icon: Icons.touch_app_outlined,
             detail: s.touchControlsHelp,
           ),
+          if (session._hostSupportsNativeTouch)
+            row(
+              s.nativeMultiTouch,
+              icon: Icons.pan_tool_alt_outlined,
+              detail: s.nativeTouchControlsHelp,
+            ),
           row(
             s.mousePointer,
             icon: Icons.mouse_outlined,

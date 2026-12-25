@@ -214,6 +214,7 @@ void DeskLink::Read(std::weak_ptr<DeskLink> weak, HANDLE pipe) {
         {
           self->supports_multiscreen_ = json::Bool(*event, "multiScreen");
           self->supports_window_target_ = json::Bool(*event, "windowTarget");
+          self->supports_native_touch_ = json::Bool(*event, "nativeTouch");
           self->supports_capture_drain_ = json::Bool(*event, "captureDrain");
           self->supports_color_ = json::Bool(*event, "hevcColor");
           self->supports_av1_ = json::Bool(*event, "av1");

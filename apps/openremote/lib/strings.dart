@@ -771,7 +771,10 @@ class S {
   String updateVersion(String v) => _t('建议更新到新版本 $v', 'Update to $v');
   String updateAvailableVersion(String v) =>
       _t('发现新版本 $v', 'New version $v available');
-  String get viewOnGitHub => _t('前往 GitHub 查看', 'View on GitHub');
+  String get updateOpenPageFailed => _t(
+    '无法打开浏览器，已复制更新地址，请手动访问。',
+    'Could not open the browser. The update link has been copied.',
+  );
   String get updateNotes => _t(
     '· 新增手机端被控能力\n· 优化弱网下的画面流畅度\n· 控制中心支持自定义快捷键\n· 修复若干已知问题',
     '· Phones can now be controlled\n· Smoother video on weak networks\n· Custom shortcuts in control centre\n· Bug fixes',
@@ -1319,11 +1322,27 @@ class S {
   String get cursorOnController => _t('主控端绘制', 'Draw on controller');
   String get cursorOnHost => _t('被控端显示', 'Show on host');
   String get cursorStyleSynced => _t('已同步被控端光标样式', 'Host cursor style synced');
-  String get remoteMouseHint =>
-      _t('有更好的兼容性，但鼠标显示受网络延迟影响。', 'More compatible, but affected by latency.');
+  String get remoteMouseHint => _t(
+    '锁定鼠标并发送相对位移，适合游戏与沉浸操作。',
+    'Locks cursor and sends relative motion for games.',
+  );
   String get localMouse => _t('使用主控端鼠标', 'Use local cursor');
-  String get localMouseHint =>
-      _t('有更好的跟手性，部分软件或游戏不兼容。', 'More responsive; some apps are incompatible.');
+  String get localMouseHint => _t(
+    '使用绝对坐标，本机鼠标自由进出窗口，适合日常办公。',
+    'Sends absolute position; cursor moves freely across windows.',
+  );
+  String pointerLockedHint(String shortcut) => _t(
+    '鼠标已锁定，按 $shortcut 释放',
+    'Mouse locked — press $shortcut to release',
+  );
+  String pointerUnlockedHint(String shortcut) => _t(
+    '鼠标已解锁，点击画面或按 $shortcut 重新锁定',
+    'Mouse unlocked — click screen or press $shortcut to lock',
+  );
+  String remoteMouseReadyHint(String shortcut) => _t(
+    '已切换为被控端鼠标，点击画面或按 $shortcut 锁定',
+    'Remote mouse active — click screen or press $shortcut to lock',
+  );
   String get enableViewMode => _t('启用观看模式', 'Enable view-only');
   String get showToolbar => _t('显示工具栏', 'Show toolbar');
   String get hideToolbar => _t('收起', 'Hide');
@@ -1533,6 +1552,13 @@ class S {
   String get vkMouseKeys => _t('鼠标', 'Mouse');
   String get screenTouch => _t('屏幕触控', 'Touch screen');
   String get mousePointer => _t('鼠标指针', 'Mouse pointer');
+  String get nativeMultiTouch => _t('原生多点触控', 'Native multi-touch');
+  String get nativeMultiTouchHint =>
+      _t('支持最多 10 个触点', 'Supports up to 10 touch points');
+  String get desktopNativeMultiTouchHint => _t(
+    '触屏操作直接传给远端（最多 10 点），不影响鼠标。',
+    'Pass touchscreen input directly (up to 10 points); mouse is unaffected.',
+  );
   String get picture => _t('画面', 'Picture');
   String get perfInfo => _t('显示性能信息', 'Show performance info');
   String get smooth => _t('流畅', 'Smooth');
@@ -1738,6 +1764,12 @@ class S {
   String get switchScreen => _t('切换屏幕', 'Switch screen');
   String get toolbarExternal => _t('连接外接键盘或鼠标时隐藏', 'Hide with external keyboard or mouse');
   String get mouseCaptureHint => _t('鼠标已锁定 · Ctrl+Alt+Enter 释放', 'Mouse locked · Ctrl+Alt+Enter to release');
+  String mouseCaptureUnlockChip({required bool hasKeyboard}) => hasKeyboard
+      ? _t('鼠标已锁定 · 点按或 Ctrl+Alt+Enter 解锁', 'Mouse locked · Tap or Ctrl+Alt+Enter to unlock')
+      : _t('鼠标已锁定 · 点按解锁', 'Mouse locked · Tap to unlock');
+  String mouseCaptureResumeChip({required bool hasKeyboard}) => hasKeyboard
+      ? _t('鼠标已解锁 · 点按或 Ctrl+Alt+Enter 锁定', 'Mouse unlocked · Tap or Ctrl+Alt+Enter to lock')
+      : _t('鼠标已解锁 · 点按重新锁定', 'Mouse unlocked · Tap to lock');
   String get toolbarWhileMapping =>
       _t('显示虚拟键位时隐藏', 'Hide while virtual keys show');
   String get toolbarHidden => _t('隐藏', 'Hidden');
@@ -1747,6 +1779,10 @@ class S {
   String get touchControlsHelp => _t(
     '单指轻点是左键，按住可拖动。双指点击是右键，平移滚动，捏合缩放。',
     'Tap to click or hold and drag. With two fingers, tap to right-click, swipe to scroll, or pinch to zoom.',
+  );
+  String get nativeTouchControlsHelp => _t(
+    '开启后最多 10 根手指直接作为触屏输入传给远端 Windows 应用；需要单独缩放或平移远控画面时，可先切到「仅观看」或关闭此开关。',
+    'Sends up to 10 fingers directly as native touch input to remote Windows apps. Switch to View only or turn this off to zoom and pan the remote picture.',
   );
   String get pointerControlsHelp => _t(
     '单指滑动移光标，长按可拖动。双指点击是右键，平移滚动，捏合缩放。',
@@ -2002,6 +2038,8 @@ class S {
   String get annotateShortcut =>
       _t('观看模式下开启 / 关闭批注', 'Annotations on / off in view only');
   String get fullScreenShortcut => _t('进入 / 退出全屏', 'Enter / leave full screen');
+  String get togglePointerLockShortcut =>
+      _t('锁定 / 解锁被控端鼠标', 'Lock / unlock remote mouse');
   String get pressNewShortcut => _t('按下新的组合键…', 'Press the new keys…');
   String get shortcutNeedsModifier =>
       _t('需要包含至少一个修饰键', 'Include at least one modifier key');
@@ -2296,15 +2334,18 @@ class S {
   String get externalKeyboardSettings => _t('键盘设置', 'Keyboard settings');
   String get immersiveMouse => _t('沉浸式鼠标', 'Immersive mouse');
   String get immersiveMouseHint => _t(
-    '隐藏手机系统指针，将光标锁定在远控画面内并本地零延迟绘制。按 Ctrl + Alt + Enter 快速切换。',
-    'Hide the mobile system pointer, lock movement inside the remote screen with zero-latency local cursor. Press Ctrl + Alt + Enter to toggle.',
+    '隐藏系统指针并锁定外接鼠标；被控端显示时直接发送相对位移。按 Ctrl + Alt + Enter 或点按顶部提示切换。',
+    'Hide the system pointer and lock external mouse input; sends relative deltas in host cursor mode. Press Ctrl + Alt + Enter or tap the top banner to toggle.',
   );
   String get immersiveMouseLocked => _t('已锁定到画面', 'Locked to screen');
+  String get immersiveMouseNotLocked => _t('未锁定', 'Not locked');
   String get immersiveMousePaused => _t('已暂停锁定', 'Lock paused');
+  String get immersiveMousePauseAction => _t('解锁鼠标', 'Unlock mouse');
+  String get immersiveMouseResumeAction => _t('恢复锁定鼠标', 'Resume mouse lock');
   String get immersiveMouseOnToast =>
-      _t('沉浸式鼠标已开启，Ctrl+Alt+Enter 切换', 'Immersive mouse on (Ctrl+Alt+Enter to toggle)');
+      _t('沉浸式鼠标已开启，Ctrl+Alt+Enter 或点按顶部提示解锁', 'Immersive mouse on (Ctrl+Alt+Enter or tap banner to unlock)');
   String get immersiveMouseOffToast =>
-      _t('沉浸式鼠标已暂停，Ctrl+Alt+Enter 恢复', 'Immersive mouse paused (Ctrl+Alt+Enter to resume)');
+      _t('沉浸式鼠标已暂停，Ctrl+Alt+Enter 或点按顶部提示恢复', 'Immersive mouse paused (Ctrl+Alt+Enter or tap banner to resume)');
   String get mouseSensitivity => _t('指针灵敏度', 'Pointer sensitivity');
   String get showMicInQuickBar => _t('在操作区快捷栏显示麦克风', 'Show microphone in quick bar');
   String get showMicInQuickBarHint => _t(

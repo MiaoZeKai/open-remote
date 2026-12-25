@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -222,52 +223,74 @@ bool CloseManagedScreens() {
 // injected straight from that thread (not queued behind the UI).
 class InputLane {
  public:
+  ~InputLane() { StopKeepAlive(); }
+
   void Enable(bool on) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    enabled_ = on;
-    if (on && !input_ && !forward_) input_ = std::make_unique<RemoteInput>();
-    if (!on && input_) {
-      input_->Release();
-      input_.reset();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      enabled_ = on;
+      if (on && !input_ && !forward_) input_ = std::make_unique<RemoteInput>();
+      if (!on && input_) {
+        input_->Release();
+        input_.reset();
+      }
+      if (!on && window_input_) {
+        window_input_->Release();
+        window_input_.reset();
+      }
+      if (!on && forward_) forward_({{V("kind"), V("release")}});
     }
-    if (!on && window_input_) {
-      window_input_->Release();
-      window_input_.reset();
-    }
-    if (!on && forward_) forward_({{V("kind"), V("release")}});
+    if (!on) StopKeepAlive();
   }
   // The desktop helper replays the input instead (it reaches the lock
   // screen and UAC prompts).
   void SetForward(std::function<void(const EncodableMap&)> forward, bool supports_window = false) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (input_) {
-      input_->Release();
-      input_.reset();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (input_) {
+        input_->Release();
+        input_.reset();
+      }
+      if (window_input_) {
+        window_input_->Release();
+        window_input_.reset();
+      }
+      forward_ = std::move(forward);
+      forward_supports_window_ = supports_window;
+      if (!forward_ && enabled_) input_ = std::make_unique<RemoteInput>();
     }
-    if (window_input_) {
-      window_input_->Release();
-      window_input_.reset();
-    }
-    forward_ = std::move(forward);
-    forward_supports_window_ = supports_window;
-    if (!forward_ && enabled_) input_ = std::make_unique<RemoteInput>();
+    keep_alive_cv_.notify_one();
   }
   void SetDisplay(const std::wstring& display, bool extension = false) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (display_ != display || extension_ != extension) {
+      if (input_) input_->Release();
+      if (window_input_) window_input_->Release();
+    }
     display_ = display;
     extension_ = extension;
   }
   void Handle(const EncodableMap& input) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!enabled_) return;
-    if (input_) {
-      input_->Handle(input, display_, extension_);
-    } else if (json::Num(input, "targetWindow") != 0 && !forward_supports_window_) {
-      if (!window_input_) window_input_ = std::make_unique<RemoteInput>();
-      window_input_->Handle(input, display_, extension_);
-    } else if (forward_) {
-      forward_(input);
+    bool need_keep_alive = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!enabled_) return;
+      if (input_) {
+        const bool had_pending = input_->HasPendingTouchChord();
+        input_->Handle(input, display_, extension_);
+        need_keep_alive = input_->HasActiveTouches();
+        if (!had_pending && input_->HasPendingTouchChord()) ++keep_alive_gen_;
+      } else if (json::Num(input, "targetWindow") != 0 && !forward_supports_window_) {
+        if (!window_input_) window_input_ = std::make_unique<RemoteInput>();
+        const bool had_pending = window_input_->HasPendingTouchChord();
+        window_input_->Handle(input, display_, extension_);
+        need_keep_alive = window_input_->HasActiveTouches();
+        if (!had_pending && window_input_->HasPendingTouchChord()) ++keep_alive_gen_;
+      } else if (forward_) {
+        forward_(input);
+      }
     }
+    if (need_keep_alive) EnsureKeepAlive();
   }
   void Release() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -277,7 +300,66 @@ class InputLane {
   }
 
  private:
+  void EnsureKeepAlive() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!enabled_ || keep_alive_thread_.joinable()) {
+      keep_alive_cv_.notify_one();
+      return;
+    }
+    keep_alive_stop_ = false;
+    keep_alive_thread_ = std::thread([this] {
+      ::SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+      std::unique_lock<std::mutex> lock(mutex_);
+      while (!keep_alive_stop_) {
+        const uint64_t seen_gen = keep_alive_gen_;
+        int wait_ms = 0;
+        if (enabled_) {
+          const int m1 = input_ ? input_->NextTouchTimerMs() : 0;
+          const int m2 = window_input_ ? window_input_->NextTouchTimerMs() : 0;
+          if (m1 > 0 && m2 > 0) wait_ms = (std::min)(m1, m2);
+          else wait_ms = m1 > 0 ? m1 : m2;
+        }
+        if (wait_ms > 0) {
+          const bool woken = keep_alive_cv_.wait_for(
+              lock, std::chrono::milliseconds(wait_ms),
+              [this, seen_gen] { return keep_alive_stop_ || keep_alive_gen_ != seen_gen; });
+          if (keep_alive_stop_) break;
+          if (woken) {
+            if (enabled_) {
+              if (input_) input_->FlushTouchChordIfDue();
+              if (window_input_) window_input_->FlushTouchChordIfDue();
+            }
+            continue;
+          }
+          if (enabled_) {
+            if (input_ && input_->HasActiveTouches()) input_->KeepTouchAlive();
+            if (window_input_ && window_input_->HasActiveTouches()) window_input_->KeepTouchAlive();
+          }
+        } else {
+          keep_alive_cv_.wait(lock, [this] {
+            return keep_alive_stop_ ||
+                   (enabled_ && ((input_ && input_->HasActiveTouches()) ||
+                                 (window_input_ && window_input_->HasActiveTouches())));
+          });
+        }
+      }
+    });
+  }
+
+  void StopKeepAlive() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      keep_alive_stop_ = true;
+    }
+    keep_alive_cv_.notify_all();
+    if (keep_alive_thread_.joinable()) keep_alive_thread_.join();
+  }
+
   std::mutex mutex_;
+  std::condition_variable keep_alive_cv_;
+  std::thread keep_alive_thread_;
+  uint64_t keep_alive_gen_ = 0;
+  bool keep_alive_stop_ = false;
   bool enabled_ = false;
   bool forward_supports_window_ = false;
   std::wstring display_;
@@ -505,6 +587,7 @@ void HostSession::Stop(bool exiting) {
 void HostSession::ReadLoop(std::weak_ptr<HostSession> weak, HANDLE output, std::shared_ptr<InputLane> lane,
                            std::shared_ptr<GamepadLane> gamepad,
                            std::shared_ptr<WindowCaptureManager> window_capture) {
+  ::SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   std::string pending;
   char chunk[16384];
   auto microphone_tasks = std::make_shared<std::atomic<unsigned>>(0);
@@ -555,8 +638,12 @@ void HostSession::ReadLoop(std::weak_ptr<HostSession> weak, HANDLE output, std::
           } else {
             lane->Handle(*input);
           }
-          if (window_capture && target_window != 0 && json::Str(*input, "kind") == "click" && json::Bool(*input, "down")) {
-            window_capture->NotifyInteraction(target_window);
+          if (window_capture && target_window != 0) {
+            const auto input_kind = json::Str(*input, "kind");
+            if ((input_kind == "click" && json::Bool(*input, "down")) ||
+                (input_kind == "touch" && !json::Bool(*input, "tc"))) {
+              window_capture->NotifyInteraction(target_window);
+            }
           }
           continue;
         }
@@ -1223,6 +1310,10 @@ EncodableMap HostSession::FormatState(const char* kind, int width, int height) c
   }
   if (std::strcmp(kind, "quality-ready") == 0) {
     state[V("hostEnv")] = EncodableValue(HostEnvironmentMap());
+    if (second_display_.empty() && RemoteInput::NativeTouchSupported() &&
+        (!desk_ || desk_->SupportsNativeTouch())) {
+      state[V("nativeTouch")] = EncodableValue(true);
+    }
   }
   return state;
 }

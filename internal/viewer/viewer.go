@@ -166,6 +166,7 @@ type Event struct {
 	MaxBitrate       int                      `json:"maxBitrate,omitempty"`
 	ExtendedSizes    bool                     `json:"extendedSizes,omitempty"`
 	VideoFormat      bool                     `json:"videoFormat,omitempty"`
+	NativeTouch      bool                     `json:"nativeTouch,omitempty"`
 	LimitWidth       int                      `json:"limitWidth,omitempty"`
 	LimitHeight      int                      `json:"limitHeight,omitempty"`
 	Width            int                      `json:"width,omitempty"`

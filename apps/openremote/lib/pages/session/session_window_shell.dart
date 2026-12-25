@@ -1014,6 +1014,17 @@ class SessionWindowShellState extends State<SessionWindowShell> {
               closeMenu();
               unawaited(widget.client.dispatch(SessionCommand.setLocalCursor(local)));
             },
+      nativeTouch: shared.nativeTouch,
+      onNativeTouch: !shared.isLive ||
+              !shared.hostNativeTouch ||
+              defaultTargetPlatform != TargetPlatform.windows
+          ? null
+          : (enabled) {
+              closeMenu();
+              unawaited(
+                widget.client.dispatch(SessionCommand.setNativeTouch(enabled)),
+              );
+            },
       actualSize: shared.actualSize,
       // Only the main window's single picture; the others always fit.
       onActualSize: !shared.isLive || isChild || shared.multiScreenMode != MultiScreenMode.single
@@ -1156,6 +1167,7 @@ class SessionWindowShellState extends State<SessionWindowShell> {
           shared.openWindowCount > 0 ? '${shared.openWindowCount}' : null,
       viewModeShortcut: shared.viewModeShortcut,
       fullScreenShortcut: shared.fullScreenShortcut,
+      pointerLockShortcut: shared.pointerLockShortcut,
       quality: !shared.isLive
           ? null
           : RemoteQualityMenu(
