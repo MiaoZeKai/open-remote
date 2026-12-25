@@ -18,10 +18,11 @@ let accountOffset = 0;
 let deviceOffset = 0;
 let eventOffset = 0;
 let latestServerUpdate = null;
+let relaySearchRequest = 0;
 const pageLimit = 50;
 const eventLimit = 50;
 
-const titles = {overview: "概览", accounts: "账号", relay: "中继", devices: "设备", sessions: "进行中会话", notifications: "消息推送", events: "审计日志", config: "配置"};
+const titles = {overview: "概览", accounts: "账号", devices: "设备", sessions: "进行中会话", notifications: "消息推送", events: "审计日志", config: "配置"};
 const platforms = {macos: "macOS", windows: "Windows", android: "Android", linux: "Linux", ios: "iOS", web: "网页"};
 const eventNames = {
   register: "注册", password_reset: "重置密码", login: "登录成功", login_failed: "登录失败", account_locked: "账号锁定",
@@ -32,7 +33,14 @@ const eventNames = {
   admin_disable: "管理员禁用账号", admin_enable: "管理员启用账号", admin_unlock: "管理员解除锁定", admin_logout: "管理员强制下线",
   admin_reset_2fa: "管理员重置两步验证", admin_kick_device: "管理员踢设备下线", admin_remove_device: "管理员解绑设备", admin_end_session: "管理员断开会话",
   admin_push_notification: "管理员发送消息推送", admin_delete_notification: "管理员删除消息推送",
-  admin_registration: "管理员调整新用户注册", admin_wallpaper_upload: "管理员调整壁纸上传", admin_relay_list: "管理员修改中继名单"
+  admin_registration: "管理员调整新用户注册", admin_wallpaper_upload: "管理员调整壁纸上传", admin_relay_policy: "管理员调整中继策略"
+};
+const relayModeNames = {
+  auto: "全员可用",
+  whitelist: "仅白名单可用",
+  blacklist: "除黑名单外可用",
+  disabled: "全员禁用",
+  hard_disabled: "已禁用（启动参数）"
 };
 const failureNames = {password: "密码错误", two_factor: "验证码错误", locked: "账号锁定中", disabled: "账号已禁用"};
 const modeNames = {control: "远程控制", view: "远程查看", files: "文件传输", terminal: "远程终端"};
@@ -128,6 +136,7 @@ function showSignIn(message = "") {
   deviceRequest++;
   sessionRequest++;
   eventRequest++;
+  relaySearchRequest++;
   sessionIP = "";
   pendingRows = null;
   latestServerUpdate = null;
@@ -135,6 +144,7 @@ function showSignIn(message = "") {
   deviceOffset = 0;
   eventOffset = 0;
   for (const name of Object.keys(columns)) $("#" + name).replaceChildren();
+  $("#config").replaceChildren();
   $("#client-versions").replaceChildren();
   $("#server-update").replaceChildren();
   $("#server-update").hidden = true;
@@ -798,10 +808,194 @@ function policyRow(key, label, note, enabled, onMessage, offMessage, confirmEnab
   return [el("span", {}, label, el("small", {class: "policy-note"}, note)), toggle];
 }
 
+function formatRelayPolicyDetail(raw) {
+  const m = /^mode=([a-z_]+)\s+accounts=(\d+)$/.exec(raw || "");
+  if (!m) return raw || "";
+  const label = relayModeNames[m[1]] || m[1];
+  if (m[1] === "whitelist" || m[1] === "blacklist") return `${label}（${m[2]} 个账号）`;
+  return label;
+}
+
+function relayPolicyBlock(c) {
+  const initial = c.relayPolicy || {mode: "auto", users: []};
+  let mode = initial.mode || "auto";
+  let users = Array.isArray(initial.users) ? [...initial.users] : [];
+  let saving = false;
+  let searchTimer = null;
+  let lastResults = [];
+
+  const title = el("dt", {},
+    "中继策略",
+    el("small", {class: "policy-note"}, "决定哪些连接可以使用 TURN 中继（仍优先直连，打不通才走中继）。修改对新会话生效。")
+  );
+
+  const banners = [];
+  if (c.relayDisabled) {
+    banners.push(el("p", {class: "relay-banner"},
+      "当前启动参数已开启 ", el("code", {}, "-disable-relay"),
+      "，服务器不会签发 TURN 凭证。下方策略可先预配置，移除该参数并重启后生效。"));
+  } else if (!c.turnURLs.length) {
+    banners.push(el("p", {class: "relay-banner"},
+      "当前未配置 TURN 地址（", el("code", {}, "-turn-url"),
+      "），所有会话仅支持直连；以下策略将在配置 TURN 后生效。"));
+  } else if (c.relayOnly) {
+    banners.push(el("p", {class: "relay-banner"},
+      "当前启动参数已开启 ", el("code", {}, "-relay-only"),
+      "：被策略允许使用中继的会话将强制只走 TURN，被禁止的会话无法连接。"));
+  }
+
+  const options = [
+    ["auto", "全员可用（默认，优先直连、打不通走中继）"],
+    ["whitelist", "仅白名单可用（仅名单内账号可中继，其余账号和无账号连接只走直连）"],
+    ["blacklist", "除黑名单外可用（名单内账号禁中继，含远程协助双方命中，其余可中继）"],
+    ["disabled", "全员禁用（所有连接只走直连，不签发 TURN）"]
+  ];
+  const radios = [];
+  const modeGroup = el("div", {class: "relay-modes", role: "radiogroup", "aria-label": "中继策略"},
+    ...options.map(([value, text]) => {
+      const radio = el("input", {type: "radio", name: "relay-policy-mode", value});
+      radio.checked = value === mode;
+      radios.push(radio);
+      return el("label", {}, radio, el("span", {}, text));
+    })
+  );
+
+  const listHeading = el("h3");
+  const listBody = el("tbody");
+  const searchInput = el("input", {
+    type: "search", class: "relay-search", placeholder: "输入邮箱搜索账号…",
+    autocomplete: "off", autocapitalize: "none", maxlength: "254", "aria-label": "搜索要加入中继名单的账号"
+  });
+  const resultBody = el("tbody");
+  const columnsBox = el("div", {class: "relay-columns"},
+    el("div", {}, listHeading, el("div", {class: "table-wrap"}, el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "邮箱"), el("th", {}, ""))),
+      listBody))),
+    el("div", {}, el("h3", {}, "添加账号"), searchInput, el("div", {class: "table-wrap"}, el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "邮箱"), el("th", {}, ""))),
+      resultBody)))
+  );
+
+  const body = el("dd", {}, ...banners, modeGroup, columnsBox);
+  const block = el("div", {class: "config-block"}, title, body);
+
+  const syncBusy = () => {
+    for (const r of radios) r.disabled = saving;
+    for (const b of columnsBox.querySelectorAll("button")) b.disabled = saving;
+  };
+
+  const renderResults = () => {
+    const q = searchInput.value.trim();
+    const candidates = lastResults.filter((a) => !a.deleting && !users.includes(a.email));
+    if (!candidates.length) {
+      emptyRow(resultBody, 2, q ? "没有匹配的可添加账号" : "没有可添加的账号");
+      return;
+    }
+    resultBody.replaceChildren(...candidates.map((a) => el("tr", {},
+      el("td", {}, a.email, " ",
+        a.invited ? el("span", {class: "tag warn"}, "待验证")
+          : a.disabled ? el("span", {class: "tag off"}, "已禁用")
+            : a.online ? el("span", {class: "tag on"}, "在线") : null),
+      el("td", {class: "actions"}, el("button", {
+        type: "button", class: "small", disabled: saving,
+        onclick: () => commit(mode, [...users, a.email], "已加入名单：" + a.email)
+      }, "添加"))
+    )));
+  };
+
+  const fetchCandidates = async () => {
+    if (!block.isConnected || (mode !== "whitelist" && mode !== "blacklist")) return;
+    const req = ++relaySearchRequest;
+    const query = new URLSearchParams({offset: "0", limit: "20"});
+    const q = searchInput.value.trim();
+    if (q) query.set("q", q);
+    emptyRow(resultBody, 2, "搜索中…");
+    try {
+      const data = await api("/admin/api/accounts?" + query);
+      if (req !== relaySearchRequest || !block.isConnected) return;
+      lastResults = Array.isArray(data) ? data : (data.accounts || []);
+      renderResults();
+    } catch (error) {
+      if (req !== relaySearchRequest || !block.isConnected) return;
+      emptyRow(resultBody, 2, error.message || "加载账号失败");
+    }
+  };
+
+  const renderList = () => {
+    const showList = mode === "whitelist" || mode === "blacklist";
+    columnsBox.hidden = !showList;
+    if (!showList) return;
+    listHeading.textContent = (mode === "whitelist" ? "白名单账号" : "黑名单账号") + `（${users.length}）`;
+    const emptyText = mode === "whitelist"
+      ? "名单为空（当前所有账号均不走中继）"
+      : "名单为空（当前所有账号均可使用中继）";
+    if (!users.length) {
+      emptyRow(listBody, 2, emptyText);
+    } else {
+      listBody.replaceChildren(...users.map((email) => el("tr", {},
+        el("td", {}, email),
+        el("td", {class: "actions"}, el("button", {
+          type: "button", class: "small danger", disabled: saving,
+          onclick: () => commit(mode, users.filter((u) => u !== email), "已从名单移除：" + email)
+        }, "移除"))
+      )));
+    }
+    renderResults();
+  };
+
+  const commit = async (nextMode, nextUsers, okMessage) => {
+    if (saving) return;
+    const prevMode = mode;
+    saving = true;
+    syncBusy();
+    try {
+      const saved = await api("/admin/api/config/relay-policy", {
+        method: "PUT",
+        body: {mode: nextMode, users: nextUsers}
+      });
+      if (!block.isConnected) return;
+      const wasHidden = mode !== "whitelist" && mode !== "blacklist";
+      mode = saved.mode || "auto";
+      users = Array.isArray(saved.users) ? saved.users : [];
+      for (const r of radios) r.checked = r.value === mode;
+      renderList();
+      if (wasHidden && (mode === "whitelist" || mode === "blacklist")) fetchCandidates();
+      setStatus(okMessage, true);
+    } catch (error) {
+      if (!block.isConnected) return;
+      for (const r of radios) r.checked = r.value === prevMode;
+      setStatus(error.message + "，请刷新配置确认当前状态");
+    } finally {
+      saving = false;
+      if (block.isConnected) syncBusy();
+    }
+  };
+
+  for (const r of radios) {
+    r.addEventListener("change", () => {
+      if (!r.checked) return;
+      commit(r.value, users, "中继策略已更新为：" + (relayModeNames[r.value] || r.value));
+    });
+  }
+  searchInput.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(fetchCandidates, 180);
+  });
+
+  renderList();
+  if (mode === "whitelist" || mode === "blacklist") fetchCandidates();
+  return block;
+}
+
 const loaders = {
   async overview() {
     const data = await api("/admin/api/overview");
     const paths = data.paths || {};
+    const turnStatus = !data.turn
+      ? (data.relayPolicyMode === "hard_disabled" ? "已禁用（启动参数）" : "未配置")
+      : (data.relayPolicyMode && data.relayPolicyMode !== "auto"
+        ? (relayModeNames[data.relayPolicyMode] || "已配置")
+        : "已配置");
     $("#stats").replaceChildren(
       stat("账号数", `${data.accounts} / ${data.accountLimit}`),
       stat("长连接", `${data.connections} / ${data.connectionLimit}`),
@@ -813,7 +1007,7 @@ const loaders = {
       stat("中继出口带宽", quantity(paths.egressBps, "bps"), true),
       stat("今日中继流量", quantity(paths.todayBytes, "B"), true),
       stat("运行时长", formatDuration(data.uptime), true),
-      stat("TURN 中继", data.turn ? "已配置" : "未配置", true),
+      stat("TURN 中继", turnStatus, true),
       stat("邮件（SMTP）", smtpNames[data.smtp] || data.smtp, true)
     );
     renderServerUpdateBanner(data.serverUpdate);
@@ -977,6 +1171,7 @@ const loaders = {
       let detail = e.type === "login_failed" ? (failureNames[e.detail] || e.detail) : (e.detail || "");
 
       if (e.type === "admin_wallpaper_upload" || e.type === "admin_registration") detail = e.detail === "true" ? "已开启" : "已关闭";
+      if (e.type === "admin_relay_policy") detail = formatRelayPolicyDetail(e.detail);
       return el("tr", {},
         el("td", {}, formatTime(e.time)),
         el("td", {}, eventNames[e.type] || e.type),
@@ -991,36 +1186,6 @@ const loaders = {
     $("#page").textContent = `第 ${Math.floor(eventOffset / eventLimit) + 1} / ${pages} 页，共 ${data.total} 条`;
     $("#prev").disabled = eventOffset === 0;
     $("#next").disabled = eventOffset + eventLimit >= data.total;
-  },
-
-  async relay() {
-    const [rl, list] = await Promise.all([api("/admin/api/relay-list"), api("/admin/api/accounts")]);
-    const users = rl.users || [];
-    const mode = rl.mode || "";
-    const radios = [...document.querySelectorAll('input[name="relay-mode"]')];
-    for (const r of radios) r.checked = r.value === mode;
-    const search = $("#relay-search");
-    const listBody = $("#relay-list");
-    const results = $("#relay-results");
-    const save = (nextMode, nextUsers) => api("/admin/api/relay-list", {method: "PUT", body: {mode: nextMode, users: nextUsers}});
-    const emptyText = mode === "whitelist" ? "名单为空（白名单模式下所有账号都不走中继）"
-      : mode === "blacklist" ? "名单为空（黑名单模式下所有账号都可中继）"
-      : "名单为空（关闭时按全局配置）";
-    const render = () => {
-      listBody.replaceChildren(...(users.length ? users.map((email) => el("tr", {},
-        el("td", {}, email),
-        el("td", {class: "actions"}, el("button", {class: "small danger", onclick: () => act("已从名单移除 " + email, () => save(mode, users.filter((u) => u !== email)))}, "移除"))))
-        : [el("tr", {}, el("td", {class: "empty", colspan: "2"}, emptyText))]));
-      const q = search.value.trim().toLowerCase();
-      const rows = list.filter((a) => !users.includes(a.email) && (!q || a.email.toLowerCase().includes(q))).slice(0, 50);
-      results.replaceChildren(...(rows.length ? rows.map((a) => el("tr", {},
-        el("td", {}, a.email, " ", a.disabled ? el("span", {class: "tag off"}, "已禁用") : a.online ? el("span", {class: "tag on"}, "在线") : null),
-        el("td", {class: "actions"}, el("button", {class: "small", onclick: () => act("已加入名单 " + a.email, () => save(mode, [...users, a.email]))}, "添加"))))
-        : [el("tr", {}, el("td", {class: "empty", colspan: "2"}, q ? "没有匹配的账号" : "没有可添加的账号"))]));
-    };
-    for (const r of radios) r.onchange = () => { if (r.checked) act("已保存中继名单", () => save(r.value, users)); };
-    search.oninput = render;
-    render();
   },
 
   async config() {
@@ -1087,13 +1252,13 @@ const loaders = {
         "默认关闭。关闭后已有壁纸仍可读取和删除，不影响局域网配对。",
         c.wallpaperUploadEnabled === true, "已允许上传壁纸缩略图", "已停止接收新壁纸，已有壁纸保留",
         "开启后，已登录的桌面客户端可能自动上传壁纸缩略图供同账号设备查看。请确认已告知用户并取得授权。"),
+      relayPolicyBlock(c),
       versionRow,
       ["最低主控版本", c.minimumController || "不限制"],
       ["最低被控版本", c.minimumHost ? c.minimumHost + (c.forceHostUpdate ? "（开启强制更新）" : "") : "不限制"],
       ["后台强制两步验证（admin-require-2fa）", c.adminRequire2FA ? "是" : "否"],
       ["禁用中继（disable-relay）", c.relayDisabled ? "是" : "否"],
       ["仅中继（relay-only）", c.relayOnly ? "是" : "否"],
-      ["中继名单", "在“中继”页设置：关闭 / 白名单 / 黑名单；白名单=名单内可中继、名单外禁用，黑名单=名单内禁用、名单外可中继（均不强制仅中继）"],
       ["中继视频码率上限", c.relayVideoBitrate ? Math.round(c.relayVideoBitrate / 1000) + " kbps" : "按画质档位"],
       ["最长会话时长", formatDuration(c.maxSession)],
       ["TURN 地址", c.turnURLs.length ? c.turnURLs.join("\n") : "未配置"],
@@ -1105,7 +1270,9 @@ const loaders = {
       ["网页版客户端", c.flutterWeb ? "已启用" : "未启用"],
       ["管理员", c.admins.join("、")]
     ];
-    $("#config").replaceChildren(...rows.map(([k, v]) => el("div", {}, el("dt", {}, k), el("dd", {}, v))));
+    $("#config").replaceChildren(...rows.map((row) => Array.isArray(row)
+      ? el("div", {}, el("dt", {}, row[0]), el("dd", {}, row[1]))
+      : row));
   }
 };
 

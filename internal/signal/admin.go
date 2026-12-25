@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -252,13 +253,12 @@ func (b *broker) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/api/config", b.adminHandler(b.adminConfig))
 	mux.HandleFunc("PUT /admin/api/config/registration", b.adminHandler(b.adminRegistration))
 	mux.HandleFunc("PUT /admin/api/config/wallpaper-upload", b.adminHandler(b.adminWallpaperUpload))
+	mux.HandleFunc("PUT /admin/api/config/relay-policy", b.adminHandler(b.adminRelayPolicy))
 	mux.HandleFunc("GET /admin/api/accounts", b.adminHandler(b.adminAccounts))
 	mux.HandleFunc("POST /admin/api/accounts", b.adminHandler(b.adminCreateAccount))
 	mux.HandleFunc("DELETE /admin/api/accounts/{email}", b.adminHandler(b.adminDeleteAccount))
 	mux.HandleFunc("DELETE /admin/api/accounts/{email}/invitation", b.adminHandler(b.adminDeleteAccount))
 	mux.HandleFunc("POST /admin/api/accounts/{email}/{action}", b.adminHandler(b.adminAccountAction))
-	mux.HandleFunc("GET /admin/api/relay-list", b.adminHandler(b.adminRelayListGet))
-	mux.HandleFunc("PUT /admin/api/relay-list", b.adminHandler(b.adminRelayListSet))
 	mux.HandleFunc("GET /admin/api/devices", b.adminHandler(b.adminDevices))
 	mux.HandleFunc("POST /admin/api/devices/{email}/{id}/kick", b.adminHandler(b.adminKickDevice))
 	mux.HandleFunc("DELETE /admin/api/devices/{email}/{id}", b.adminHandler(b.adminRemoveDevice))
@@ -345,7 +345,7 @@ func (b *broker) adminOverview(w http.ResponseWriter, _ *http.Request, _ identit
 	writeJSON(w, 200, map[string]any{
 		"accounts": accountCount, "accountLimit": b.config.Accounts.maxAccounts, "onlineDevices": online, "connections": len(b.connections), "connectionLimit": cap(b.connections), "activeSessions": sessions, "paths": paths,
 		"started": b.started.Unix(), "uptime": int64(time.Since(b.started) / time.Second),
-		"turn": len(b.turnURLs()) > 0, "smtp": b.smtpMode(),
+		"turn": len(b.turnURLs()) > 0, "relayPolicyMode": b.effectiveRelayMode(), "smtp": b.smtpMode(),
 		"serverVersion": b.config.Compatibility.ServerVersion, "clientVersions": clientVersions,
 		"serverUpdate": b.serverUpdates.snapshot(),
 	})
@@ -407,6 +407,7 @@ func (b *broker) adminConfig(w http.ResponseWriter, _ *http.Request, _ identity)
 		"smtp": b.smtpMode(), "accountLimit": b.config.Accounts.maxAccounts, "deviceLimit": MaxAccountDevices,
 		"wallpaperUploadEnabled": b.config.Accounts.wallpaperUploadAllowed(),
 		"registrationEnabled":    b.config.Accounts.registrationAllowed(),
+		"relayPolicy":            b.config.Accounts.RelayPolicy(),
 		"admins":                 b.config.AdminEmails, "flutterWeb": b.config.FlutterWebDirectory != "", "hostKey": b.config.HostKey != "",
 	})
 }
@@ -783,45 +784,33 @@ func (b *broker) disconnectDeletedAccount(user string) {
 	}
 }
 
-// adminRelayListGet returns the partial relay list for the /admin relay tab.
-func (b *broker) adminRelayListGet(w http.ResponseWriter, _ *http.Request, _ identity) {
+func (b *broker) adminRelayPolicy(w http.ResponseWriter, r *http.Request, admin identity) {
 	store := b.config.Accounts
 	if store == nil {
-		accountError(w, 400, "未启用账号目录")
+		accountError(w, 404, "服务器未启用账号功能")
 		return
 	}
-	rl, err := store.RelayList()
+	var body RelayPolicy
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+	decoder.DisallowUnknownFields()
+	control := http.NewResponseController(w)
+	_ = control.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer control.SetReadDeadline(time.Time{})
+	if decoder.Decode(&body) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		accountError(w, 400, "请求格式无效")
+		return
+	}
+	saved, err := store.SetRelayPolicy(body)
 	if err != nil {
-		accountError(w, 503, "无法读取中继名单")
+		if errors.Is(err, errInvalidRelayPolicy) {
+			accountError(w, 400, strings.TrimPrefix(err.Error(), errInvalidRelayPolicy.Error()+": "))
+			return
+		}
+		accountError(w, 503, "无法保存中继策略")
 		return
 	}
-	writeJSON(w, 200, rl)
-}
-
-// adminRelayListSet replaces the partial relay list. Changes apply to new
-// sessions.
-func (b *broker) adminRelayListSet(w http.ResponseWriter, r *http.Request, admin identity) {
-	store := b.config.Accounts
-	if store == nil {
-		accountError(w, 400, "未启用账号目录")
-		return
-	}
-	var body RelayList
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
-		accountError(w, 400, "请求无效")
-		return
-	}
-	if err := store.SetRelayList(body); err != nil {
-		accountError(w, 400, err.Error())
-		return
-	}
-	rl, err := store.RelayList()
-	if err != nil {
-		accountError(w, 503, "保存失败")
-		return
-	}
-	store.audit(AuditEvent{Type: "admin_relay_list", Actor: admin.User, IP: b.clientIP(r), Detail: fmt.Sprintf("mode=%s accounts=%d", rl.Mode, len(rl.Users))})
-	writeJSON(w, 200, rl)
+	store.audit(AuditEvent{Type: "admin_relay_policy", Actor: admin.User, IP: b.clientIP(r), Detail: fmt.Sprintf("mode=%s accounts=%d", saved.Mode, len(saved.Users))})
+	writeJSON(w, 200, saved)
 }
 
 // stopUserLocked closes every live connection and watcher of the account.

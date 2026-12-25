@@ -45,7 +45,6 @@ Third-party materials retain their own licenses. See THIRD_PARTY.md.
       <nav id="tabs">
         <button data-tab="overview" class="active"><span>概览</span><span id="overview-update-dot" class="nav-dot" hidden></span></button>
         <button data-tab="accounts">账号</button>
-        <button data-tab="relay">中继</button>
         <button data-tab="devices">设备</button>
         <button data-tab="sessions">进行中会话</button>
         <button data-tab="notifications">消息推送</button>
@@ -107,32 +106,6 @@ Third-party materials retain their own licenses. See THIRD_PARTY.md.
           <tbody id="accounts"></tbody>
         </table></div>
         <div class="pager"><button id="accounts-prev" class="ghost">上一页</button><span id="accounts-page"></span><button id="accounts-next" class="ghost">下一页</button></div>
-      </section>
-
-      <section data-panel="relay" hidden>
-        <p class="traffic-note">白名单：名单内账号允许使用中继（可中继，不强制走中继，仍可 P2P），名单外账号禁用中继。黑名单：名单内账号禁用中继，名单外账号允许使用中继（可中继，不强制走中继）。关闭：按全局设置（禁用中继 / 仅中继）。按发起连接的账号匹配；无账号的局域网/配对码连接按模式默认（白名单=禁用中继，黑名单=可中继）。修改对新会话生效。</p>
-        <div class="relay-modes">
-          <label><input type="radio" name="relay-mode" value=""> 关闭（按全局配置）</label>
-          <label><input type="radio" name="relay-mode" value="whitelist"> 白名单（名单内可中继，名单外禁用中继）</label>
-          <label><input type="radio" name="relay-mode" value="blacklist"> 黑名单（名单内禁用中继，名单外可中继）</label>
-        </div>
-        <div class="relay-columns">
-          <div>
-            <h3>名单账号</h3>
-            <div class="table-wrap"><table>
-              <thead><tr><th>邮箱</th><th></th></tr></thead>
-              <tbody id="relay-list"></tbody>
-            </table></div>
-          </div>
-          <div>
-            <h3>添加账号</h3>
-            <input id="relay-search" type="search" placeholder="搜索邮箱…" autocomplete="off" maxlength="254">
-            <div class="table-wrap"><table>
-              <thead><tr><th>邮箱</th><th></th></tr></thead>
-              <tbody id="relay-results"></tbody>
-            </table></div>
-          </div>
-        </div>
       </section>
 
       <section data-panel="devices" hidden>

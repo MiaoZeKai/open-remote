@@ -197,7 +197,9 @@ Released apps come with a server address filled in. That server handles sign-in 
 
 The server handles accounts, the device list and signaling. A separate TURN relay carries traffic only when a direct connection is not possible.
 
-For direct connections only, set `DISABLE_RELAY=true` in `.env` or pass `-disable-relay`. STUN stays available. The server stops issuing TURN credentials and tells the viewer when a direct connection fails. Do not combine this with `-relay-only`.
+For direct connections only, set `DISABLE_RELAY=true` in `.env` or pass `-disable-relay`. This is a startup-level hard switch: STUN stays available, the server never issues TURN credentials, and it tells the viewer when a direct connection fails. Do not combine this with `-relay-only`.
+
+When TURN is configured and `-disable-relay` is off, administrators can choose a runtime relay policy under `/admin` → **Config** (stored in `relay-policy.json`, preserved across restarts, audited): **auto** (default, direct first with TURN fallback), **whitelist** (only listed accounts may use TURN; others and accountless sessions stay direct-only), **blacklist** (listed accounts stay direct-only, including either peer in remote assistance), or **disabled** (turn off TURN without restarting). Deleting an account removes it from the list automatically.
 
 You need a Linux host with Docker, a public IPv4 address, and two domain names pointing to it: one for the server and one for the relay.
 

@@ -57,7 +57,7 @@ type ServerConfig struct {
 	Mailer            MailSender
 	// AdminEmails may use /admin. Each needs two-factor sign-in on, unless
 	// AdminWithout2FA is set. An account that has it on must always use it.
-	AdminWithout2FA bool
+	AdminWithout2FA  bool
 	AdminEmails      []string
 	UpdatesDirectory string
 	ServerUpdate     ServerUpdateConfig
@@ -703,6 +703,15 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 		viewer.send(ctx, Message{Kind: "error", Error: "账号登录已失效"})
 		return
 	}
+	relayOK, relayMode := b.relayAllowed(request)
+	if (b.config.RelayOnly || request.relayOnly) && !relayOK {
+		msg := "当前账号不允许使用中继"
+		if b.config.RelayDisabled {
+			msg = "服务器已禁用中继"
+		}
+		_ = viewer.send(ctx, Message{Kind: "error", Error: msg, ErrorCode: sigproto.ErrRelayDisabled})
+		return
+	}
 	if host.send(ctx, Message{
 		Kind:          "request",
 		Mode:          request.mode,
@@ -759,47 +768,26 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 		expires := time.Now().Add(b.config.MaxSession + 10*time.Minute)
 		hostICE, viewerICE = b.config.IssueICE(expires), b.config.IssueICE(expires)
 	}
-	// The admin-managed black/white list decides whether relay is allowed and
-	// overrides the server-wide allow/deny switches while its mode is set. It
-	// does NOT force relay: listed accounts in whitelist mode (and unlisted
-	// accounts in blacklist mode) may still connect peer-to-peer. Only an
-	// explicit viewer relay-only request forces relay on an allowed account.
-	// With the list off the existing behavior applies: relay-only /
-	// disable-relay.
-	relayList := b.relayListOverride(request)
-	relayDenied := false
+	relayOK, relayMode = b.relayAllowed(request)
 	relayForced := b.config.RelayOnly || request.relayOnly
-	if relayList != "" {
-		relayDenied = relayList == relayPolicyOff
-		relayForced = request.relayOnly
-		if request.relayOnly && relayDenied {
-			_ = viewer.send(ctx, Message{Kind: "error", Error: "当前账号不允许使用中继"})
-			_ = host.send(ctx, Message{Kind: "error", Error: "当前账号不允许使用中继"})
+	if !relayOK {
+		if relayForced {
+			msg := "当前账号不允许使用中继"
+			if b.config.RelayDisabled {
+				msg = "服务器已禁用中继"
+			}
+			_ = viewer.send(ctx, Message{Kind: "error", Error: msg, ErrorCode: sigproto.ErrRelayDisabled})
+			_ = host.send(ctx, Message{Kind: "error", Error: msg, ErrorCode: sigproto.ErrRelayDisabled})
 			return
 		}
-		if relayDenied {
-			hostICE, viewerICE = withoutTURN(hostICE), withoutTURN(viewerICE)
-		}
-	} else {
-		if b.config.RelayDisabled {
-			relayDenied = true
-			hostICE, viewerICE = withoutTURN(hostICE), withoutTURN(viewerICE)
-		}
-		if request.relayOnly && (!sigproto.HasTURN(hostICE) || !sigproto.HasTURN(viewerICE)) {
-			_ = viewer.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转"})
-			_ = host.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转"})
-			return
-		}
-	}
-	if relayDenied {
-		relayForced = false
+		hostICE, viewerICE = withoutTURN(hostICE), withoutTURN(viewerICE)
 	}
 	if relayForced && (!sigproto.HasTURN(hostICE) || !sigproto.HasTURN(viewerICE)) {
-		_ = viewer.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转"})
-		_ = host.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转"})
+		_ = viewer.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转", ErrorCode: sigproto.ErrRelayDisabled})
+		_ = host.send(ctx, Message{Kind: "error", Error: "服务器未配置可用的 TURN 中转", ErrorCode: sigproto.ErrRelayDisabled})
 		return
 	}
-	b.logger().Info("session_approved", "ev", "session_approved", "sessionKind", sessionKind(request), "mode", approval.Mode, "relayList", relayList, "relayOnly", relayForced, "waitMs", time.Since(requested).Milliseconds())
+	b.logger().Info("session_approved", "ev", "session_approved", "sessionKind", sessionKind(request), "mode", approval.Mode, "relayPolicy", relayMode, "relayOnly", relayForced, "waitMs", time.Since(requested).Milliseconds())
 	approved := Message{Kind: "accepted", ICERestart: request.restart && approval.ICERestart && (approval.Mode == ModeControl || approval.Mode == ModeView), Mode: approval.Mode, Profile: request.profile, RelayOnly: relayForced, Audio: approval.Audio, Clipboard: approval.Clipboard, Files: approval.Files}
 	approved.Trickle = request.trickle && approval.Trickle && request.account && !request.assist && approved.ICERestart
 	request.handoff = request.handoff && approval.Handoff
@@ -876,7 +864,7 @@ func (b *broker) pair(ctx context.Context, host *peer, request joinRequest) {
 	// Without a relay an unreachable pair fails after about 11 seconds. Name the
 	// reason before the viewer gives up: released viewers cannot tell it.
 	var unreachable <-chan time.Time
-	if relayDenied && b.hostReportsPath(request) {
+	if !relayOK && b.hostReportsPath(request) {
 		timer := time.NewTimer(directTimeout)
 		defer timer.Stop()
 		unreachable = timer.C
